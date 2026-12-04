@@ -10,12 +10,44 @@ Architecture:
 
 import json
 import asyncio
+import time
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.exceptions import StopConsumer
 from django.conf import settings
 import logging
 
 from home.kafka_consumer import get_kafka_consumer_manager
+
+REDIS_FALLBACK_AFTER = 5.0
+REDIS_POLL_EVERY = 1.0
+
+
+def _redis_last(venue: str, symbol: str):
+    """Sync Redis GET for last price. Returns a ticker-shaped dict or None."""
+    try:
+        import redis as redis_lib
+        host = getattr(settings, "REDIS_HOST", None)
+        if not host:
+            return None
+        client = redis_lib.Redis(
+            host=host,
+            port=int(getattr(settings, "REDIS_PORT", 6379)),
+            db=int(getattr(settings, "REDIS_DB", 0)),
+            decode_responses=True,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+        )
+        raw = client.get(f"price:{venue}:{symbol.upper()}")
+        if not raw:
+            return None
+        data = json.loads(raw) if isinstance(raw, str) and raw[:1] == "{" else {"price": float(raw)}
+        data.setdefault("exchange", venue)
+        data.setdefault("symbol", symbol.upper())
+        data.setdefault("source", "redis")
+        return data
+    except Exception as exc:
+        logger.warning("Redis last-price fallback failed for %s %s: %s", venue, symbol, exc)
+        return None
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +65,8 @@ class BinancePriceConsumer(AsyncWebsocketConsumer):
         self.subscribed_symbols = set()
         self.kafka_manager = None
         self.loop = None
+        self._last_kafka_ts = 0.0
+        self._poll_task = None
 
     async def connect(self):
         """Accept WebSocket connection from frontend."""
@@ -48,7 +82,9 @@ class BinancePriceConsumer(AsyncWebsocketConsumer):
         if not self.kafka_manager.running:
             self.kafka_manager.start()
 
-        logger.info("Binance WebSocket consumer connected (via Kafka)")
+        self._last_kafka_ts = time.monotonic()
+        self._poll_task = asyncio.create_task(self._redis_fallback_loop("binance"))
+        logger.info("Binance WebSocket consumer connected (Kafka + Redis fallback)")
 
     async def disconnect(self, close_code):
         """Handle WebSocket disconnection."""
@@ -58,6 +94,8 @@ class BinancePriceConsumer(AsyncWebsocketConsumer):
                 self.kafka_manager.unsubscribe(symbol, self._kafka_callback)
 
         self.subscribed_symbols.clear()
+        if self._poll_task:
+            self._poll_task.cancel()
         logger.info(f"Binance WebSocket consumer disconnected: {close_code}")
 
     async def receive(self, text_data):
@@ -166,41 +204,82 @@ class BinancePriceConsumer(AsyncWebsocketConsumer):
         Args:
             data: Ticker data dictionary
         """
+        self._last_kafka_ts = time.monotonic()
         try:
             await self.send(text_data=json.dumps(data))
         except Exception as e:
             logger.error(f"Error sending price update: {e}")
 
+    async def _redis_fallback_loop(self, venue: str):
+        """If Kafka is quiet for 5s, poll Redis last prices for subscribed symbols."""
+        try:
+            while True:
+                await asyncio.sleep(REDIS_POLL_EVERY)
+                if time.monotonic() - self._last_kafka_ts < REDIS_FALLBACK_AFTER:
+                    continue
+                for symbol in list(self.subscribed_symbols):
+                    data = await asyncio.get_event_loop().run_in_executor(
+                        None, _redis_last, venue, symbol
+                    )
+                    if data:
+                        await self.send(text_data=json.dumps(data))
+        except asyncio.CancelledError:
+            return
+
 
 class ZerodhaPriceConsumer(AsyncWebsocketConsumer):
-    """
-    WebSocket consumer for Zerodha real-time price updates.
+    """WebSocket consumer for Zerodha last prices (Redis `price:zerodha:{SYM}`)."""
 
-    Frontend connects to: ws://localhost:8000/ws/prices/zerodha/
-
-    Note: Zerodha ticker streaming not yet implemented in CryptoMarketData.
-    This is a placeholder for future implementation.
-    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.subscribed_symbols = set()
+        self._poll_task = None
 
     async def connect(self):
-        """Accept WebSocket connection from frontend."""
         await self.accept()
-        logger.info("Zerodha WebSocket consumer connected")
-
-        # Send info message
-        await self.send(text_data=json.dumps({
-            'info': 'Zerodha ticker streaming not yet implemented. Stay tuned!'
-        }))
+        self._poll_task = asyncio.create_task(self._poll_loop())
+        logger.info("Zerodha WebSocket consumer connected (Redis last-price)")
 
     async def disconnect(self, close_code):
-        """Handle WebSocket disconnection."""
+        if self._poll_task:
+            self._poll_task.cancel()
+        self.subscribed_symbols.clear()
         logger.info(f"Zerodha WebSocket consumer disconnected: {close_code}")
 
     async def receive(self, text_data):
-        """Receive messages from frontend WebSocket."""
-        await self.send(text_data=json.dumps({
-            'error': 'Zerodha ticker streaming not yet implemented'
-        }))
+        try:
+            data = json.loads(text_data)
+            action = data.get("action")
+            symbols = [s.upper() for s in data.get("symbols", [])]
+            if action == "subscribe":
+                self.subscribed_symbols.update(symbols)
+                await self.send(text_data=json.dumps({
+                    "status": "subscribed",
+                    "symbols": list(self.subscribed_symbols),
+                    "source": "redis",
+                }))
+            elif action == "unsubscribe":
+                for s in symbols:
+                    self.subscribed_symbols.discard(s)
+                await self.send(text_data=json.dumps({
+                    "status": "unsubscribed",
+                    "symbols": symbols,
+                }))
+        except Exception as e:
+            await self.send(text_data=json.dumps({"error": str(e)}))
+
+    async def _poll_loop(self):
+        try:
+            while True:
+                await asyncio.sleep(REDIS_POLL_EVERY)
+                for symbol in list(self.subscribed_symbols):
+                    data = await asyncio.get_event_loop().run_in_executor(
+                        None, _redis_last, "zerodha", symbol
+                    )
+                    if data:
+                        await self.send(text_data=json.dumps(data))
+        except asyncio.CancelledError:
+            return
 
 
 class AllPricesConsumer(AsyncWebsocketConsumer):

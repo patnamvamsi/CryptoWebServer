@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../api';
 import {
   Chart as ChartJS, CategoryScale, LinearScale, PointElement,
   LineElement, BarElement, ArcElement, Title, Tooltip, Legend, Filler
@@ -20,7 +21,7 @@ const BacktestResults = ({ jobId, onBack }) => {
 
   const fetchStatus = async () => {
     try {
-      const response = await fetch(`/api/backtest/${jobId}/status`);
+      const response = await apiFetch(`/api/backtest/${jobId}/status`);
       const data = await response.json();
       if (data.success) {
         setStatus(data.data.status);
@@ -32,7 +33,7 @@ const BacktestResults = ({ jobId, onBack }) => {
 
   const fetchResults = async () => {
     try {
-      const response = await fetch(`/api/backtest/${jobId}/results`);
+      const response = await apiFetch(`/api/backtest/${jobId}/results`);
       const data = await response.json();
       if (data.success) setResults(data.data);
       else setError(data.error);

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import useWebSocket from '../hooks/useWebSocket';
+import { apiFetch } from '../api';
 
 const BinancePositions = () => {
   const [positions, setPositions] = useState([]);
@@ -15,7 +16,7 @@ const BinancePositions = () => {
     try {
       setLoading(true);
       setError(null);
-      const response = await fetch('/api/binance/positions');
+      const response = await apiFetch('/api/binance/positions');
       const data = await response.json();
       if (data.success) {
         setPositions(data.data);

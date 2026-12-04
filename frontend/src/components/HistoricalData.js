@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createChart } from 'lightweight-charts';
 import useWebSocket from '../hooks/useWebSocket';
+import { apiFetch } from '../api';
 
 const HistoricalData = () => {
   const [formData, setFormData] = useState({
@@ -169,7 +170,7 @@ const HistoricalData = () => {
           projection_bars: 20,
         });
 
-        const response = await fetch(`/api/historical/trendlines?${params.toString()}`);
+        const response = await apiFetch(`/api/historical/trendlines?${params.toString()}`);
         const result = await response.json();
 
         if (result.success) {
@@ -500,7 +501,7 @@ const HistoricalData = () => {
 
   const fetchSymbols = async () => {
     try {
-      const response = await fetch('/api/backtest/symbols');
+      const response = await apiFetch('/api/backtest/symbols');
       const result = await response.json();
 
       if (result.success) {
@@ -539,7 +540,7 @@ const HistoricalData = () => {
       if (formData.start_date) params.append('start_date', formData.start_date);
       if (formData.end_date) params.append('end_date', formData.end_date);
 
-      const response = await fetch(`/api/historical/data?${params.toString()}`);
+      const response = await apiFetch(`/api/historical/data?${params.toString()}`);
       const result = await response.json();
 
       if (result.success) {

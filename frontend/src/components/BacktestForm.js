@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../api';
 
 const BacktestForm = ({ onSubmitSuccess }) => {
   const [formData, setFormData] = useState({
@@ -29,11 +30,18 @@ const BacktestForm = ({ onSubmitSuccess }) => {
     }
   };
 
-  const [parameters, setParameters] = useState({
-    rsi_period: 14,
-    oversold: 30,
-    overbought: 70
-  });
+  const strategyDefaults = {
+    rsi: { rsi_period: 14, oversold: 30, overbought: 70 },
+    macd: { fast_period: 12, slow_period: 26, signal_period: 9 },
+    bollinger: { period: 20, devfactor: 2 }
+  };
+
+  const [parameters, setParameters] = useState(strategyDefaults.rsi);
+  const [strategyOptions, setStrategyOptions] = useState([
+    { id: 'rsi', name: 'RSI Strategy' },
+    { id: 'macd', name: 'MACD Strategy' },
+    { id: 'bollinger', name: 'Bollinger Bands' }
+  ]);
 
   const [allSymbols, setAllSymbols] = useState([]);
   const [symbols, setSymbols] = useState([]);
@@ -42,7 +50,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
   const [error, setError] = useState(null);
   const [symbolsLoading, setSymbolsLoading] = useState(true);
 
-  useEffect(() => { fetchSymbols(); }, []);
+  useEffect(() => { fetchSymbols(); fetchStrategies(); }, []);
 
   useEffect(() => {
     if (allSymbols.length > 0) {
@@ -61,7 +69,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
   const fetchSymbols = async () => {
     try {
       setSymbolsLoading(true);
-      const response = await fetch('/api/backtest/symbols');
+      const response = await apiFetch('/api/backtest/symbols');
       const data = await response.json();
       if (data.success) {
         setAllSymbols(data.data);
@@ -83,8 +91,23 @@ const BacktestForm = ({ onSubmitSuccess }) => {
     }
   };
 
+  const fetchStrategies = async () => {
+    try {
+      const response = await apiFetch('/api/backtest/strategies');
+      const data = await response.json();
+      if (data.success && Array.isArray(data.data) && data.data.length > 0) {
+        setStrategyOptions(data.data);
+      }
+    } catch (err) {
+      // Keep hardcoded rsi/macd/bollinger fallback (grid is never offered).
+    }
+  };
+
   const handleInputChange = (e) => {
     const { name, value } = e.target;
+    if (name === 'strategy' && strategyDefaults[value]) {
+      setParameters(strategyDefaults[value]);
+    }
     if (name === 'exchange') {
       const availability = dataAvailability[value.toLowerCase()];
       if (availability) {
@@ -116,7 +139,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
         throw new Error('End date must be after start date');
       }
       const request = { ...formData, commission: formData.commission / 100, parameters };
-      const response = await fetch('/api/backtest/submit', {
+      const response = await apiFetch('/api/backtest/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(request)
@@ -126,7 +149,8 @@ const BacktestForm = ({ onSubmitSuccess }) => {
         setFormData({ ...formData, name: '', notes: '' });
         if (onSubmitSuccess) onSubmitSuccess(data.data);
       } else {
-        setError(data.error || 'Failed to submit backtest');
+        const coverage = data.data && data.data.reason ? ` (${data.data.reason})` : '';
+        setError((data.detail || data.error || 'Failed to submit backtest') + coverage);
       }
     } catch (err) {
       setError('Error submitting backtest: ' + err.message);
@@ -166,6 +190,41 @@ const BacktestForm = ({ onSubmitSuccess }) => {
             </div>
           </>
         );
+      case 'macd':
+        return (
+          <>
+            <div className="col-md-4">
+              <label className="form-label">Fast Period</label>
+              <input type="number" className="form-control" style={inputStyle} name="fast_period"
+                value={parameters.fast_period} onChange={handleParameterChange} min="2" max="50" />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Slow Period</label>
+              <input type="number" className="form-control" style={inputStyle} name="slow_period"
+                value={parameters.slow_period} onChange={handleParameterChange} min="3" max="100" />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Signal Period</label>
+              <input type="number" className="form-control" style={inputStyle} name="signal_period"
+                value={parameters.signal_period} onChange={handleParameterChange} min="2" max="50" />
+            </div>
+          </>
+        );
+      case 'bollinger':
+        return (
+          <>
+            <div className="col-md-4">
+              <label className="form-label">Period</label>
+              <input type="number" className="form-control" style={inputStyle} name="period"
+                value={parameters.period} onChange={handleParameterChange} min="2" max="100" />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label">Std Dev</label>
+              <input type="number" className="form-control" style={inputStyle} name="devfactor"
+                value={parameters.devfactor} onChange={handleParameterChange} min="0.5" max="5" step="0.1" />
+            </div>
+          </>
+        );
       default:
         return <p style={{ color: '#7a8ea0', fontSize: '13px' }}>No parameters configured for this strategy</p>;
     }
@@ -189,10 +248,9 @@ const BacktestForm = ({ onSubmitSuccess }) => {
             <div className="col-md-4">
               <label className="form-label">Strategy</label>
               <select className="form-select" style={inputStyle} name="strategy" value={formData.strategy} onChange={handleInputChange} required>
-                <option value="rsi">RSI Strategy</option>
-                <option value="macd">MACD Strategy</option>
-                <option value="bollinger">Bollinger Bands</option>
-                <option value="grid">Grid Trading</option>
+                {strategyOptions.map(s => (
+                  <option key={s.id} value={s.id}>{s.name || s.id}</option>
+                ))}
               </select>
             </div>
             <div className="col-md-4">

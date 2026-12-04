@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/1.11/ref/settings/
 """
 
 import os
+from datetime import timedelta
 from urllib.parse import urlparse
 
 import dotenv
@@ -80,6 +81,12 @@ SENTIMENT_ENGINE_URL = os.environ.get(
 if SENTIMENT_ENGINE_URL:
     SENTIMENT_ENGINE_URL = SENTIMENT_ENGINE_URL.rstrip('/')
 
+DECISION_ENGINE_URL = os.environ.get(
+    'DECISION_ENGINE_URL',
+    'http://127.0.0.1:8003',
+).rstrip('/')
+SERVICE_API_KEY = os.environ.get('SERVICE_API_KEY', '')
+
 # TimescaleDB Configuration (shared with CryptoMarketData)
 TIMESCALE_HOST = os.environ.get('TIMESCALE_HOST', 'localhost')
 TIMESCALE_PORT = os.environ.get('TIMESCALE_PORT', '5432')
@@ -104,9 +111,28 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'channels',
     'rest_framework',
-    'home',
-    'frontend.apps.FrontendConfig'
+    'home.apps.HomeConfig',
+    'frontend.apps.FrontendConfig',
+    'rest_framework_simplejwt',
 ]
+
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
+    ),
+    'DEFAULT_PERMISSION_CLASSES': (
+        'rest_framework.permissions.IsAuthenticated',
+    ),
+}
+
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=12),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'AUTH_HEADER_TYPES': ('Bearer',),
+}
+
+VRITTI_OPERATOR_USERNAME = os.environ.get('VRITTI_OPERATOR_USERNAME', '')
+VRITTI_OPERATOR_PASSWORD = os.environ.get('VRITTI_OPERATOR_PASSWORD', '')
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',

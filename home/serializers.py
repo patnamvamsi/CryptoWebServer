@@ -60,7 +60,7 @@ class BacktestJobSerializer(serializers.ModelSerializer):
 
 class BacktestSubmitSerializer(serializers.Serializer):
     """Serializer for backtest submission request"""
-    strategy = serializers.ChoiceField(choices=['rsi', 'grid', 'macd', 'bollinger'])
+    strategy = serializers.ChoiceField(choices=['rsi', 'macd', 'bollinger'])
     symbol = serializers.CharField(max_length=20)
     exchange = serializers.CharField(max_length=20, default='binance')
     start_date = serializers.DateTimeField()

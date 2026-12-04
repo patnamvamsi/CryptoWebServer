@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../api';
 
 const MarketDataAdmin = () => {
   const [activeTab, setActiveTab] = useState('binance');
@@ -22,7 +23,7 @@ const MarketDataAdmin = () => {
   const [filteredZerodhaSymbols, setFilteredZerodhaSymbols] = useState([]);
   const [showZerodhaDropdown, setShowZerodhaDropdown] = useState(false);
 
-  const MARKET_DATA_URL = 'http://127.0.0.1:8002';
+  const MARKET_DATA_URL = '/api/marketdata';
 
   useEffect(() => { fetchBinanceSymbols(); }, []);
   useEffect(() => {
@@ -55,7 +56,7 @@ const MarketDataAdmin = () => {
 
   const fetchBinanceSymbols = async () => {
     try {
-      const res = await fetch(`${MARKET_DATA_URL}/binance/symbols`);
+      const res = await apiFetch(`${MARKET_DATA_URL}/binance/symbols`);
       const data = await res.json();
       if (data.symbols) setBinanceSymbolsList(data.symbols);
     } catch (err) { console.error('Failed to fetch Binance symbols:', err); }
@@ -63,7 +64,7 @@ const MarketDataAdmin = () => {
 
   const fetchZerodhaSymbols = async () => {
     try {
-      const res = await fetch(`${MARKET_DATA_URL}/zerodha/symbols?exchange_segment=${zerodhaExchange}`);
+      const res = await apiFetch(`${MARKET_DATA_URL}/zerodha/symbols?exchange_segment=${zerodhaExchange}`);
       const data = await res.json();
       if (data.symbols) setZerodhaSymbolsList(data.symbols);
     } catch (err) { console.error('Failed to fetch Zerodha symbols:', err); }
@@ -74,7 +75,7 @@ const MarketDataAdmin = () => {
     try {
       const options = { method, headers: { 'Content-Type': 'application/json' } };
       if (body && method === 'POST') options.body = JSON.stringify(body);
-      const res = await fetch(`${MARKET_DATA_URL}${endpoint}`, options);
+      const res = await apiFetch(`${MARKET_DATA_URL}${endpoint}`, options);
       const data = await res.json();
       setResponse({ status: res.status, data, endpoint, timestamp: new Date().toLocaleString() });
     } catch (err) { setError(err.message); }

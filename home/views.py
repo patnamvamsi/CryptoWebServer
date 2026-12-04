@@ -1,6 +1,7 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework.permissions import AllowAny
 
 from app import binance_api as ba
 from app import zerodha_api as za
@@ -22,6 +23,70 @@ from home.serializers import (
     HistoricalDataRequestSerializer
 )
 import traceback
+
+
+def _proxy_ta_error(response):
+    """Pass TA Engine 4xx through. Coverage is 409, never a gateway 500."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = {"detail": response.text}
+    detail = body.get("detail", body)
+    if isinstance(detail, dict):
+        error_name = detail.get("error") or "TAEngineError"
+        message = detail.get("detail") or detail.get("reason") or error_name
+        payload = detail
+    else:
+        error_name = "TAEngineError"
+        message = str(detail)
+        payload = body
+    status_code = response.status_code
+    if status_code == 409:
+        return Response(
+            {"success": False, "error": error_name, "detail": message, "data": payload},
+            status=status.HTTP_409_CONFLICT,
+        )
+    if 400 <= status_code < 500:
+        return Response(
+            {"success": False, "error": error_name, "detail": message, "data": payload},
+            status=status_code,
+        )
+    return Response(
+        {"success": False, "error": f"TA Engine error: {message}"},
+        status=status.HTTP_502_BAD_GATEWAY,
+    )
+
+
+def _de_url():
+    return getattr(settings, "DECISION_ENGINE_URL", "http://127.0.0.1:8003").rstrip("/")
+
+
+def _service_headers():
+    key = getattr(settings, "SERVICE_API_KEY", "") or ""
+    return {"X-API-Key": key} if key else {}
+
+
+def _de_headers():
+    return _service_headers()
+
+
+def _proxy_de(response):
+    try:
+        body = response.json()
+    except ValueError:
+        body = {"detail": response.text}
+    if response.status_code >= 400:
+        detail = body.get("detail", body)
+        if isinstance(detail, dict):
+            return Response(
+                {"success": False, "error": detail.get("error") or "OMSError", "detail": detail.get("reason") or detail, "data": detail},
+                status=response.status_code if response.status_code < 500 else 502,
+            )
+        return Response(
+            {"success": False, "error": str(detail)},
+            status=response.status_code if 400 <= response.status_code < 500 else 502,
+        )
+    return Response({"success": True, "data": body}, status=status.HTTP_200_OK)
 
 
 # API Views for React Frontend
@@ -211,6 +276,59 @@ class SymbolsAPIView(APIView):
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+class BacktestStrategiesAPIView(APIView):
+    """Proxy TA Engine GET /backtest/strategies (no grid)."""
+
+    def get(self, request):
+        try:
+            response = req.get(f"{settings.TA_ENGINE}/backtest/strategies", headers=_service_headers(), timeout=10)
+            if response.status_code != 200:
+                return _proxy_ta_error(response)
+            body = response.json()
+            strategies = body.get("strategies", body)
+            return Response({"success": True, "data": strategies}, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response(
+                {"success": False, "error": str(e)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
+class BacktestCoverageAPIView(APIView):
+    """Proxy TA Engine GET /data/coverage. 409 on insufficient data."""
+
+    def get(self, request):
+        try:
+            params = {
+                "symbol": request.query_params.get("symbol"),
+                "exchange": request.query_params.get("exchange", "binance"),
+                "start_date": request.query_params.get("start_date"),
+                "end_date": request.query_params.get("end_date"),
+            }
+            if not params["symbol"] or not params["start_date"] or not params["end_date"]:
+                return Response(
+                    {"success": False, "error": "symbol, start_date, and end_date are required"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            response = req.get(
+                f"{settings.TA_ENGINE}/data/coverage",
+                params=params,
+                headers=_service_headers(),
+                timeout=15,
+            )
+            if response.status_code != 200:
+                return _proxy_ta_error(response)
+            return Response(
+                {"success": True, "data": response.json()},
+                status=status.HTTP_200_OK,
+            )
+        except Exception as e:
+            return Response(
+                {"success": False, "error": str(e)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
 class BacktestSubmitAPIView(APIView):
     """
     Submit a backtest job to CryptoTAEngine.
@@ -245,11 +363,12 @@ class BacktestSubmitAPIView(APIView):
             response = req.post(
                 f"{settings.TA_ENGINE}/backtest/run",
                 json=ta_request,
+                headers=_service_headers(),
                 timeout=30
             )
 
             if response.status_code != 200:
-                raise Exception(f"TA Engine error: {response.text}")
+                return _proxy_ta_error(response)
 
             result = response.json()
             job_id = result['job_id']
@@ -305,6 +424,7 @@ class BacktestStatusAPIView(APIView):
             # Query CryptoTAEngine for latest status
             response = req.get(
                 f"{settings.TA_ENGINE}/backtest/{job_id}/status",
+                headers=_service_headers(),
                 timeout=10
             )
 
@@ -375,6 +495,7 @@ class BacktestResultsAPIView(APIView):
             # Fetch full results from CryptoTAEngine
             response = req.get(
                 f"{settings.TA_ENGINE}/backtest/{job_id}/results",
+                headers=_service_headers(),
                 timeout=30
             )
 
@@ -510,6 +631,9 @@ class HealthDashboardAPIView(APIView):
     Comprehensive health dashboard for all platform components
     Checks status of all microservices and reports errors
     """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
     def get(self, request):
         health_status = {
             'timestamp': datetime.now().isoformat(),
@@ -551,15 +675,18 @@ class HealthDashboardAPIView(APIView):
         # Check Market Data Service
         try:
             market_data_url = getattr(settings, 'MARKET_DATA_URL', 'http://market-data:8002')
-            response = req.get(f"{market_data_url}/binance/active-symbols", timeout=5)
+            response = req.get(f"{market_data_url}/health", timeout=5)
             if response.status_code == 200:
                 data = response.json()
                 health_status['components']['market_data_service'] = {
-                    'status': 'healthy',
+                    'status': data.get('status', 'healthy'),
                     'message': 'Service operational',
                     'url': market_data_url,
-                    'active_symbols': data.get('count', 0)
+                    'zerodha_token_ttl': data.get('zerodha_token_ttl'),
+                    'components': data.get('components'),
                 }
+                if data.get('status') not in ('healthy', None):
+                    health_status['overall_status'] = 'degraded'
             else:
                 health_status['overall_status'] = 'degraded'
                 health_status['components']['market_data_service'] = {
@@ -649,6 +776,38 @@ class HealthDashboardAPIView(APIView):
                 'error': str(e)
             }
 
+        # Check Decision Engine (paper OMS)
+        try:
+            de_url = _de_url()
+            response = req.get(f"{de_url}/health", timeout=5)
+            if response.status_code == 200:
+                body = response.json()
+                health_status['components']['decision_engine'] = {
+                    'status': body.get('status', 'healthy'),
+                    'message': 'Service operational',
+                    'url': de_url,
+                    'kill_engaged': body.get('kill_engaged'),
+                    'last_submit_error': body.get('last_submit_error'),
+                    'zerodha_token_ttl': body.get('zerodha_token_ttl'),
+                    'live_armed': body.get('live_armed'),
+                }
+                if body.get('kill_engaged'):
+                    health_status['overall_status'] = 'degraded'
+            else:
+                health_status['overall_status'] = 'degraded'
+                health_status['components']['decision_engine'] = {
+                    'status': 'degraded',
+                    'message': f'HTTP {response.status_code}',
+                    'url': de_url,
+                }
+        except Exception as e:
+            health_status['overall_status'] = 'degraded'
+            health_status['components']['decision_engine'] = {
+                'status': 'unhealthy',
+                'error': str(e),
+                'url': _de_url(),
+            }
+
         # Check Sentiment Analysis Service (if configured)
         try:
             sentiment_url = getattr(settings, 'SENTIMENT_ENGINE_URL', None)
@@ -708,3 +867,131 @@ class HealthDashboardAPIView(APIView):
                 'host': getattr(settings, 'REDIS_HOST', 'not configured'),
                 'port': getattr(settings, 'REDIS_PORT', 6379)
             }
+
+
+class OmsOrdersAPIView(APIView):
+    def get(self, request):
+        try:
+            params = {}
+            if request.query_params.get("mode"):
+                params["mode"] = request.query_params.get("mode")
+            response = req.get(f"{_de_url()}/oms/orders", params=params, headers=_de_headers(), timeout=10)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+    def post(self, request):
+        try:
+            response = req.post(f"{_de_url()}/oms/orders", json=request.data, headers=_de_headers(), timeout=15)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+
+class OmsPositionsAPIView(APIView):
+    def get(self, request):
+        try:
+            params = {"mode": request.query_params.get("mode", "paper")}
+            response = req.get(f"{_de_url()}/oms/positions", params=params, headers=_de_headers(), timeout=10)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+
+class OmsFillsAPIView(APIView):
+    def get(self, request):
+        try:
+            params = {}
+            if request.query_params.get("order_id"):
+                params["order_id"] = request.query_params.get("order_id")
+            response = req.get(f"{_de_url()}/oms/fills", params=params, headers=_de_headers(), timeout=10)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+
+class OmsKillAPIView(APIView):
+    def get(self, request):
+        try:
+            response = req.get(f"{_de_url()}/oms/kill", headers=_de_headers(), timeout=10)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+    def post(self, request):
+        try:
+            response = req.post(f"{_de_url()}/oms/kill", json=request.data, headers=_de_headers(), timeout=10)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+
+class OmsRiskAPIView(APIView):
+    def get(self, request):
+        try:
+            response = req.get(f"{_de_url()}/oms/risk", headers=_de_headers(), timeout=10)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+
+class SignalsIntentsAPIView(APIView):
+    def get(self, request):
+        try:
+            params = {}
+            if request.query_params.get("symbol"):
+                params["symbol"] = request.query_params.get("symbol")
+            if request.query_params.get("source"):
+                params["source"] = request.query_params.get("source")
+            response = req.get(f"{_de_url()}/signals/intents", params=params, headers=_de_headers(), timeout=10)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+    def post(self, request):
+        try:
+            response = req.post(f"{_de_url()}/signals/intents", json=request.data, headers=_de_headers(), timeout=15)
+            return _proxy_de(response)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+
+class ZerodhaTokenStatusAPIView(APIView):
+    def get(self, request):
+        try:
+            md = getattr(settings, "MARKET_DATA_URL", "http://127.0.0.1:8002").rstrip("/")
+            response = req.get(f"{md}/zerodha/token/status", headers=_service_headers(), timeout=10)
+            if response.status_code >= 400:
+                return Response({"success": False, "error": response.text}, status=response.status_code)
+            return Response({"success": True, "data": response.json()}, status=200)
+        except Exception as e:
+            return Response({"success": False, "error": str(e)}, status=502)
+
+
+class MarketDataProxyAPIView(APIView):
+    """Same-origin proxy so the SPA never holds SERVICE_API_KEY."""
+
+    def _forward(self, request, subpath):
+        md = getattr(settings, "MARKET_DATA_URL", "http://127.0.0.1:8002").rstrip("/")
+        url = f"{md}/{subpath.lstrip('/')}"
+        if request.GET:
+            url = f"{url}?{request.GET.urlencode()}"
+        method = request.method.lower()
+        kwargs = {"headers": _service_headers(), "timeout": 60}
+        if method in ("post", "put", "patch") and getattr(request, "data", None):
+            kwargs["json"] = request.data
+        response = getattr(req, method)(url, **kwargs)
+        try:
+            body = response.json()
+        except ValueError:
+            return Response({"success": False, "error": response.text}, status=response.status_code)
+        return Response(body, status=response.status_code)
+
+    def get(self, request, subpath):
+        return self._forward(request, subpath)
+
+    def post(self, request, subpath):
+        return self._forward(request, subpath)
+
+    def delete(self, request, subpath):
+        return self._forward(request, subpath)

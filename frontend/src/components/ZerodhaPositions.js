@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../api';
 
 const ZerodhaPositions = () => {
   const [positions, setPositions] = useState([]);
@@ -14,9 +15,9 @@ const ZerodhaPositions = () => {
       setLoading(true);
       setError(null);
       const [holdingsRes, positionsRes, accountRes] = await Promise.all([
-        fetch('/api/zerodha/holdings'),
-        fetch('/api/zerodha/positions'),
-        fetch('/api/zerodha/account')
+        apiFetch('/api/zerodha/holdings'),
+        apiFetch('/api/zerodha/positions'),
+        apiFetch('/api/zerodha/account')
       ]);
       const [holdingsData, positionsData, accountData] = await Promise.all([
         holdingsRes.json(), positionsRes.json(), accountRes.json()

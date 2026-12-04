@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../api';
 
 const BacktestHistory = ({ onViewResults, onCompare }) => {
   const [backtests, setBacktests] = useState([]);
@@ -17,7 +18,7 @@ const BacktestHistory = ({ onViewResults, onCompare }) => {
       if (filters.status) params.append('status', filters.status);
       if (filters.symbol) params.append('symbol', filters.symbol);
       if (filters.strategy) params.append('strategy', filters.strategy);
-      const response = await fetch(`/api/backtest/history?${params.toString()}`);
+      const response = await apiFetch(`/api/backtest/history?${params.toString()}`);
       const data = await response.json();
       if (data.success) setBacktests(data.data);
       else setError(data.error);
@@ -40,7 +41,7 @@ const BacktestHistory = ({ onViewResults, onCompare }) => {
   const handleDeleteJob = async (jobId) => {
     if (!window.confirm('Delete this backtest?')) return;
     try {
-      const response = await fetch(`/api/backtest/${jobId}/delete`, { method: 'DELETE' });
+      const response = await apiFetch(`/api/backtest/${jobId}/delete`, { method: 'DELETE' });
       const data = await response.json();
       if (data.success) fetchHistory();
       else alert('Error: ' + data.error);
@@ -128,7 +129,6 @@ const BacktestHistory = ({ onViewResults, onCompare }) => {
               <option value="rsi">RSI</option>
               <option value="macd">MACD</option>
               <option value="bollinger">Bollinger Bands</option>
-              <option value="grid">Grid</option>
             </select>
           </div>
         </div>

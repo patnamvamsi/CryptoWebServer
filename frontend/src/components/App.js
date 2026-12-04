@@ -1,6 +1,6 @@
 import React, { Component } from "react";
 import { render } from "react-dom";
-import { BrowserRouter as Router, Routes, Route, Link, useLocation } from "react-router-dom";
+import { BrowserRouter as Router, Routes, Route, Link, Navigate, useLocation } from "react-router-dom";
 import BinancePositions from "./BinancePositions";
 import ZerodhaPositions from "./ZerodhaPositions";
 import BrokerPortfolio from "./BrokerPortfolio";
@@ -8,6 +8,10 @@ import MarketDataAdmin from "./MarketDataAdmin";
 import BacktestDashboard from "./BacktestDashboard";
 import HistoricalData from "./HistoricalData";
 import HealthDashboard from "./HealthDashboard";
+import Orders from "./Orders";
+import Signals from "./Signals";
+import Login from "./Login";
+import { isLoggedIn, logout, getUsername } from "../api";
 
 const NavLink = ({ to, children }) => {
   const location = useLocation();
@@ -30,6 +34,13 @@ const NavLink = ({ to, children }) => {
       </Link>
     </li>
   );
+};
+
+const RequireAuth = ({ children }) => {
+  if (!isLoggedIn()) {
+    return <Navigate to="/login" replace />;
+  }
+  return children;
 };
 
 export default class App extends Component {
@@ -64,8 +75,20 @@ export default class App extends Component {
                   <NavLink to="/portfolio">Portfolio</NavLink>
                   <NavLink to="/historical">Historical</NavLink>
                   <NavLink to="/backtesting">Backtesting</NavLink>
+                  <NavLink to="/orders">Orders</NavLink>
+                  <NavLink to="/signals">Signals</NavLink>
                   <NavLink to="/marketdata">Market Data</NavLink>
                   <NavLink to="/health">Health</NavLink>
+                  {isLoggedIn() ? (
+                    <li className="nav-item">
+                      <a className="nav-link" href="/login" onClick={(e) => { e.preventDefault(); logout(); window.location.href = '/login'; }}
+                        style={{ color: '#7a8ea0', padding: '14px 16px', fontSize: '13px' }}>
+                        Sign out{getUsername() ? ` (${getUsername()})` : ''}
+                      </a>
+                    </li>
+                  ) : (
+                    <NavLink to="/login">Sign in</NavLink>
+                  )}
                 </ul>
               </div>
             </div>
@@ -142,12 +165,15 @@ export default class App extends Component {
                 </div>
               </div>
             } />
-            <Route path="/portfolio" element={<BrokerPortfolio />} />
-            <Route path="/binance" element={<BinancePositions />} />
-            <Route path="/zerodha" element={<ZerodhaPositions />} />
-            <Route path="/historical" element={<HistoricalData />} />
-            <Route path="/backtesting" element={<BacktestDashboard />} />
-            <Route path="/marketdata" element={<MarketDataAdmin />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/portfolio" element={<RequireAuth><BrokerPortfolio /></RequireAuth>} />
+            <Route path="/binance" element={<RequireAuth><BinancePositions /></RequireAuth>} />
+            <Route path="/zerodha" element={<RequireAuth><ZerodhaPositions /></RequireAuth>} />
+            <Route path="/historical" element={<RequireAuth><HistoricalData /></RequireAuth>} />
+            <Route path="/backtesting" element={<RequireAuth><BacktestDashboard /></RequireAuth>} />
+            <Route path="/orders" element={<RequireAuth><Orders /></RequireAuth>} />
+            <Route path="/signals" element={<RequireAuth><Signals /></RequireAuth>} />
+            <Route path="/marketdata" element={<RequireAuth><MarketDataAdmin /></RequireAuth>} />
             <Route path="/health" element={<HealthDashboard />} />
           </Routes>
           </div>

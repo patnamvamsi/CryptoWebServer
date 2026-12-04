@@ -107,6 +107,16 @@ export default class HealthDashboard extends Component {
                 <span style={{ color: '#546a7e' }}>URL:</span> {componentData.url}
               </p>
             )}
+            {componentData.zerodha_token_ttl != null && (
+              <p style={{ color: '#7a8ea0', marginBottom: '4px' }}>
+                <span style={{ color: '#546a7e' }}>Zerodha token TTL:</span> {componentData.zerodha_token_ttl}s
+              </p>
+            )}
+            {componentData.live_armed != null && (
+              <p style={{ color: componentData.live_armed ? '#f6465d' : '#7a8ea0', marginBottom: '4px' }}>
+                <span style={{ color: '#546a7e' }}>Live armed:</span> {String(componentData.live_armed)}
+              </p>
+            )}
             {componentData.active_symbols !== undefined && (
               <p style={{ color: '#7a8ea0', marginBottom: '4px' }}>
                 <span style={{ color: '#546a7e' }}>Active Symbols:</span> {componentData.active_symbols}

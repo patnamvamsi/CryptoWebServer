@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../api';
 
 const BacktestComparison = ({ jobIds, onBack }) => {
   const [comparisons, setComparisons] = useState([]);
@@ -11,7 +12,7 @@ const BacktestComparison = ({ jobIds, onBack }) => {
     try {
       setLoading(true);
       setError(null);
-      const promises = jobIds.map(jobId => fetch(`/api/backtest/${jobId}/results`).then(res => res.json()));
+      const promises = jobIds.map(jobId => apiFetch(`/api/backtest/${jobId}/results`).then(res => res.json()));
       const results = await Promise.all(promises);
       const valid = results.filter(r => r.success).map(r => r.data);
       if (valid.length === 0) setError('No valid results to compare');
