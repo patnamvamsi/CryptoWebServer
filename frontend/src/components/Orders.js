@@ -137,7 +137,7 @@ export default function Orders() {
         body: JSON.stringify({ engaged, reason: killReason || (engaged ? 'operator kill' : 'operator resume'), actor: 'desktop' }),
       });
       const data = await response.json();
-      if (!data.success) setError(data.error || 'Kill switch failed');
+      if (!data.success) setError((typeof data.detail === 'string' && data.detail) || data.error || 'Kill switch failed');
       await refresh();
     } catch (err) {
       setError(err.message);

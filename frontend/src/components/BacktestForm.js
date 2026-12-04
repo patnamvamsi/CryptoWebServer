@@ -105,8 +105,13 @@ const BacktestForm = ({ onSubmitSuccess }) => {
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    if (name === 'strategy' && strategyDefaults[value]) {
-      setParameters(strategyDefaults[value]);
+    if (name === 'strategy') {
+      const option = strategyOptions.find(s => s.id === value) || {};
+      setParameters(strategyDefaults[value] || option.parameters || {});
+      if (option.timeframes && !option.timeframes.includes(formData.timeframe)) {
+        setFormData(prev => ({ ...prev, strategy: value, timeframe: option.timeframes[option.timeframes.length - 1] }));
+        return;
+      }
     }
     if (name === 'exchange') {
       const availability = dataAvailability[value.toLowerCase()];
@@ -226,7 +231,16 @@ const BacktestForm = ({ onSubmitSuccess }) => {
           </>
         );
       default:
-        return <p style={{ color: '#7a8ea0', fontSize: '13px' }}>No parameters configured for this strategy</p>;
+        if (Object.keys(parameters).length === 0) {
+          return <p style={{ color: '#7a8ea0', fontSize: '13px' }}>No parameters configured for this strategy</p>;
+        }
+        return Object.keys(parameters).map(key => (
+          <div className="col-md-4" key={key}>
+            <label className="form-label">{key}</label>
+            <input type="number" className="form-control" style={inputStyle} name={key}
+              value={parameters[key]} onChange={handleParameterChange} step="any" />
+          </div>
+        ));
     }
   };
 
@@ -314,13 +328,12 @@ const BacktestForm = ({ onSubmitSuccess }) => {
             <div className="col-md-4">
               <label className="form-label">Timeframe</label>
               <select className="form-select" style={inputStyle} name="timeframe" value={formData.timeframe} onChange={handleInputChange} required>
-                <option value="1m">1 Min</option>
-                <option value="5m">5 Min</option>
-                <option value="15m">15 Min</option>
-                <option value="30m">30 Min</option>
-                <option value="1h">1 Hour</option>
-                <option value="4h">4 Hours</option>
-                <option value="1d">1 Day</option>
+                {[['1m', '1 Min'], ['5m', '5 Min'], ['15m', '15 Min'], ['30m', '30 Min'], ['1h', '1 Hour'], ['4h', '4 Hours'], ['1d', '1 Day']]
+                  .filter(([value]) => {
+                    const option = strategyOptions.find(s => s.id === formData.strategy);
+                    return !option || !option.timeframes || option.timeframes.includes(value);
+                  })
+                  .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
           </div>

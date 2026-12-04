@@ -1,6 +1,11 @@
-from django.urls import path
+from django.urls import path, re_path
 from home import views
 from home import auth_views
+from home import validation_views as validation
+
+# Ids are restricted so that nothing can change the upstream path.
+_ID = r'(?P<validation_id>[A-Za-z0-9_-]{1,64})'
+_PROFILE = r'(?P<profile_id>[A-Za-z0-9_-]{1,64})'
 
 # API endpoints only - React frontend handles all UI
 # Note: These are included under 'api/' prefix in main urls.py
@@ -38,5 +43,17 @@ urlpatterns = [
     path('oms/risk', views.OmsRiskAPIView.as_view(), name='api-oms-risk'),
     path('signals/intents', views.SignalsIntentsAPIView.as_view(), name='api-signals-intents'),
     path('zerodha/token/status', views.ZerodhaTokenStatusAPIView.as_view(), name='api-zerodha-token-status'),
+    # Validation (TA Engine). Literal paths come before the id patterns.
+    path('validation/run', validation.ValidationRunAPIView.as_view(), name='api-validation-run'),
+    path('validation/history', validation.ValidationHistoryAPIView.as_view(), name='api-validation-history'),
+    path('validation/profiles', validation.ValidationProfilesAPIView.as_view(), name='api-validation-profiles'),
+    re_path(rf'^validation/profiles/{_PROFILE}/promote$', validation.ValidationPromoteAPIView.as_view(),
+            name='api-validation-promote'),
+    re_path(rf'^validation/{_ID}/status$', validation.ValidationStatusAPIView.as_view(), name='api-validation-status'),
+    re_path(rf'^validation/{_ID}/approve$', validation.ValidationApproveAPIView.as_view(),
+            name='api-validation-approve'),
+    re_path(rf'^validation/{_ID}$', validation.ValidationReportAPIView.as_view(), name='api-validation-report'),
+    path('ledger', validation.LedgerAPIView.as_view(), name='api-ledger'),
+    path('costs/profile', validation.CostProfileAPIView.as_view(), name='api-costs-profile'),
     path('marketdata/<path:subpath>', views.MarketDataProxyAPIView.as_view(), name='api-marketdata-proxy'),
 ]

@@ -10,6 +10,7 @@ import requests as req
 import psycopg2
 import json
 from datetime import datetime
+from home.engine import EngineUnavailable
 from home.models import BacktestJob
 from home.serializers import (
     BinanceBalanceSerializer,
@@ -70,23 +71,54 @@ def _de_headers():
     return _service_headers()
 
 
-def _proxy_de(response):
+MIN_REASON = 10
+
+
+def _proxy(response, default_error="UpstreamError"):
+    """Common envelope. Upstream 4xx pass through; upstream 5xx become 502."""
     try:
         body = response.json()
     except ValueError:
         body = {"detail": response.text}
-    if response.status_code >= 400:
-        detail = body.get("detail", body)
-        if isinstance(detail, dict):
-            return Response(
-                {"success": False, "error": detail.get("error") or "OMSError", "detail": detail.get("reason") or detail, "data": detail},
-                status=response.status_code if response.status_code < 500 else 502,
-            )
+    code = response.status_code
+    if code < 400:
+        return Response({"success": True, "data": body}, status=code)
+    detail = body.get("detail", body) if isinstance(body, dict) else body
+    code = code if code < 500 else status.HTTP_502_BAD_GATEWAY
+    if isinstance(detail, dict):
         return Response(
-            {"success": False, "error": str(detail)},
-            status=response.status_code if 400 <= response.status_code < 500 else 502,
+            {"success": False, "error": detail.get("error") or default_error,
+             "detail": detail.get("reason") or detail, "data": detail},
+            status=code,
         )
-    return Response({"success": True, "data": body}, status=status.HTTP_200_OK)
+    return Response({"success": False, "error": str(detail), "detail": detail}, status=code)
+
+
+def _proxy_de(response):
+    result = _proxy(response, "OMSError")
+    if result.data["success"]:
+        result.status_code = status.HTTP_200_OK
+    return result
+
+
+def _upstream_unreachable(exc):
+    return Response(
+        {"success": False, "error": "upstream_unreachable", "detail": type(exc).__name__},
+        status=status.HTTP_502_BAD_GATEWAY,
+    )
+
+
+def require_reason(body):
+    """Trim body["reason"] in place. Returns a 422 response if it is too short."""
+    reason = body.get("reason")
+    if not isinstance(reason, str) or len(reason.strip()) < MIN_REASON:
+        return Response(
+            {"success": False, "error": "invalid_reason",
+             "detail": f"reason must be at least {MIN_REASON} characters"},
+            status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+    body["reason"] = reason.strip()
+    return None
 
 
 # API Views for React Frontend
@@ -337,7 +369,11 @@ class BacktestSubmitAPIView(APIView):
     def post(self, request):
         try:
             serializer = BacktestSubmitSerializer(data=request.data)
-            if not serializer.is_valid():
+            try:
+                valid = serializer.is_valid()
+            except EngineUnavailable as exc:
+                return Response({'success': False, 'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+            if not valid:
                 return Response({
                     'success': False,
                     'error': 'Invalid parameters',
@@ -920,7 +956,13 @@ class OmsKillAPIView(APIView):
 
     def post(self, request):
         try:
-            response = req.post(f"{_de_url()}/oms/kill", json=request.data, headers=_de_headers(), timeout=10)
+            if not isinstance(request.data, dict):
+                return Response({"success": False, "error": "invalid_request"}, status=422)
+            body = {**request.data, "actor": request.user.get_username()}
+            refused = require_reason(body)
+            if refused:
+                return refused
+            response = req.post(f"{_de_url()}/oms/kill", json=body, headers=_de_headers(), timeout=10)
             return _proxy_de(response)
         except Exception as e:
             return Response({"success": False, "error": str(e)}, status=502)

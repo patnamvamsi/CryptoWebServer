@@ -68,3 +68,29 @@ class BacktestJob(models.Model):
     def set_parameters_dict(self, params_dict):
         """Convert dict to JSON string"""
         self.parameters = json.dumps(params_dict)
+
+
+class ValidationJob(models.Model):
+    """A validation run started from this server. The report stays in the TA Engine."""
+    id = models.CharField(max_length=64, primary_key=True)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    strategy = models.CharField(max_length=64)
+    symbol = models.CharField(max_length=30)
+    exchange = models.CharField(max_length=20)
+    timeframe = models.CharField(max_length=10)
+    kind = models.CharField(max_length=20)
+    profile_id = models.CharField(max_length=64)
+    status = models.CharField(max_length=16, default='queued')
+    verdict = models.CharField(max_length=16, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def as_item(self):
+        return {
+            'validation_id': self.id, 'strategy': self.strategy, 'symbol': self.symbol,
+            'exchange': self.exchange, 'timeframe': self.timeframe, 'kind': self.kind,
+            'profile_id': self.profile_id, 'status': self.status, 'verdict': self.verdict,
+            'created_at': self.created_at.isoformat(), 'source': 'local',
+        }

@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from home import engine
 from home.models import *
 
 
@@ -60,7 +61,7 @@ class BacktestJobSerializer(serializers.ModelSerializer):
 
 class BacktestSubmitSerializer(serializers.Serializer):
     """Serializer for backtest submission request"""
-    strategy = serializers.ChoiceField(choices=['rsi', 'macd', 'bollinger'])
+    strategy = serializers.CharField(max_length=64)
     symbol = serializers.CharField(max_length=20)
     exchange = serializers.CharField(max_length=20, default='binance')
     start_date = serializers.DateTimeField()
@@ -71,6 +72,12 @@ class BacktestSubmitSerializer(serializers.Serializer):
     parameters = serializers.JSONField(default=dict)
     name = serializers.CharField(max_length=200, required=False, allow_blank=True)
     notes = serializers.CharField(required=False, allow_blank=True)
+
+    def validate_strategy(self, value):
+        # An unreachable engine raises EngineUnavailable: that is not an invalid strategy.
+        if value not in engine.strategy_ids():
+            raise serializers.ValidationError(f'unknown strategy "{value}"')
+        return value
 
 
 class SymbolSerializer(serializers.Serializer):
