@@ -3,9 +3,17 @@ import { buttonStyle, call, colors, ErrorBox, inputStyle, Panel, show, Table } f
 import SymbolSearch from '../SymbolSearch';
 
 // Timeframes each venue supports (engine EXCHANGE_TIMEFRAMES); null = whatever the strategy lists.
-const VENUE_TIMEFRAMES = { binance: null, zerodha: ['1d'], us_equity: ['1h', '4h', '1d'] };
-const VENUES = [['binance', 'BINANCE'], ['zerodha', 'ZERODHA (NSE)'], ['us_equity', 'US EQUITIES']];
-const DEFAULT_SYMBOL = { us_equity: 'SPY' };
+const VENUE_TIMEFRAMES = { binance: null, zerodha: ['1d'], us_equity: ['1h', '4h', '1d'], us_futures: ['1d'] };
+const VENUES = [['binance', 'BINANCE'], ['zerodha', 'ZERODHA (NSE)'], ['us_equity', 'US EQUITIES'], ['us_futures', 'US FUTURES']];
+const DEFAULT_SYMBOL = { us_equity: 'SPY', us_futures: 'MES' };
+// Engine contract specs (data/us_futures.py). Micros are the default: same prices as the minis, 1/10 the size.
+export const FUTURES_CONTRACTS = [
+  ['MES', 'MES - Micro E-mini S&P 500 ($5 x index)'],
+  ['MNQ', 'MNQ - Micro E-mini Nasdaq-100 ($2 x index)'],
+  ['ES', 'ES - E-mini S&P 500 ($50 x index)'],
+  ['NQ', 'NQ - E-mini Nasdaq-100 ($20 x index)'],
+];
+const FUTURES_CAPITAL = 100000;
 
 // Windows, grids and iteration counts come from the strategy and the profile, so there are no inputs for them.
 const ValidationForm = ({ onSubmitted }) => {
@@ -13,7 +21,7 @@ const ValidationForm = ({ onSubmitted }) => {
   const [symbols, setSymbols] = useState([]);
   const [profiles, setProfiles] = useState([]);
   const [settings, setSettings] = useState({});
-  const [form, setForm] = useState({ strategy: '', symbol: 'BTCUSDT', exchange: 'binance', timeframe: '1d', start: '2017-08-17', end: '2025-12-31', profile_id: 'baseline', kind: 'full' });
+  const [form, setForm] = useState({ strategy: '', symbol: 'BTCUSDT', exchange: 'binance', timeframe: '1d', start: '2017-08-17', end: '2025-12-31', profile_id: 'baseline', kind: 'full', initial_capital: 10000 });
   const [chosen, setChosen] = useState({});
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -51,6 +59,11 @@ const ValidationForm = ({ onSubmitted }) => {
         if (VENUE_TIMEFRAMES[value]) next.timeframe = '1d';
         const first = symbols.find(s => s.exchange.toLowerCase() === value);
         next.symbol = DEFAULT_SYMBOL[value] || (first ? first.symbol : '');
+        if (value === 'us_futures') {
+          // one micro contract is ~$30k of notional; data from 2016-06
+          next.initial_capital = Math.max(Number(f.initial_capital) || 0, FUTURES_CAPITAL);
+          if (f.start < '2016-06-01') next.start = '2016-06-01';
+        }
         const fits = strategies.filter(s => !s.venue_fit || s.venue_fit.includes(value));
         if (!fits.find(s => s.id === f.strategy) && fits.length) next.strategy = fits[0].id;
       }
@@ -63,7 +76,8 @@ const ValidationForm = ({ onSubmitted }) => {
     setBusy(true);
     setError(null);
     const parameters = Object.fromEntries(Object.entries(chosen).filter(([, v]) => v !== '').map(([k, v]) => [k, Number(v)]));
-    const result = await call('/api/validation/run', { ...form, ...(Object.keys(parameters).length ? { parameters } : {}) });
+    const body = { ...form, initial_capital: Number(form.initial_capital) };
+    const result = await call('/api/validation/run', { ...body, ...(Object.keys(parameters).length ? { parameters } : {}) });
     setBusy(false);
     if (result.ok) onSubmitted(result.data.validation_id);
     else setError(result.error);
@@ -92,7 +106,7 @@ const ValidationForm = ({ onSubmitted }) => {
           {field('Symbol', 'symbol', form.exchange === 'us_equity' ? (
             <SymbolSearch exchange="us_equity" name="symbol" className="form-control" style={inputStyle} required
                           value={form.symbol} onChange={e => set('symbol', e.target.value)} />
-          ) : (
+          ) : form.exchange === 'us_futures' ? select('symbol', FUTURES_CONTRACTS) : (
             <>
               <input className="form-control" style={inputStyle} list="validation-symbols" required value={form.symbol} onChange={e => set('symbol', e.target.value.toUpperCase())} />
               <datalist id="validation-symbols">{matching.map(s => <option key={s.symbol} value={s.symbol} />)}</datalist>
@@ -105,6 +119,13 @@ const ValidationForm = ({ onSubmitted }) => {
             Prices are adjusted for recorded splits and dividends; a window with a split-like gap that no recorded action explains is refused at preflight.
           </p>
         )}
+        {form.exchange === 'us_futures' && (
+          <p style={{ color: colors.muted, fontSize: 12 }}>
+            US futures: daily bars by CME trade date (the session opens 18:00 ET the evening before), roll-adjusted through SPY/QQQ (GET /data/futures-rolls),
+            whole contracts at 1x notional, per-contract commission and 1-2 ticks of slippage, one extra round trip per roll carried,
+            T-bill interest on the account, liquidation below maintenance margin. Benchmark: the adjusted future held long plus T-bills.
+          </p>
+        )}
         {strategy && (
           <p style={{ color: colors.muted, fontSize: 12 }}>
             {strategy.rationale}<br />Degrees of freedom: {strategy.dof} · {strategy.book_refs}
@@ -115,6 +136,9 @@ const ValidationForm = ({ onSubmitted }) => {
           {field('Start', 'start', <input type="date" className="form-control" style={inputStyle} required value={form.start} onChange={e => set('start', e.target.value)} />, 3)}
           {field('End (inclusive)', 'end', <input type="date" className="form-control" style={inputStyle} required value={form.end} onChange={e => set('end', e.target.value)} />, 3)}
           {field('Profile', 'profile_id', select('profile_id', profiles.map(p => [p.id, `${p.name} (${p.status})`])), 3)}
+        </div>
+        <div className="row">
+          {field('Initial capital ($)', 'initial_capital', <input type="number" min="1" step="1000" className="form-control" style={inputStyle} required value={form.initial_capital} onChange={e => set('initial_capital', e.target.value)} />, 3)}
         </div>
         {strategy && (
           <>
