@@ -22,6 +22,7 @@ urlpatterns = [
     path('zerodha/account', views.ZerodhaAccountAPIView.as_view(), name='api-zerodha-account'),
     # Backtesting endpoints
     path('backtest/symbols', views.SymbolsAPIView.as_view(), name='api-backtest-symbols'),
+    path('symbols/search', views.SymbolSearchAPIView.as_view(), name='api-symbols-search'),
     path('backtest/strategies', views.BacktestStrategiesAPIView.as_view(), name='api-backtest-strategies'),
     path('backtest/coverage', views.BacktestCoverageAPIView.as_view(), name='api-backtest-coverage'),
     path('backtest/submit', views.BacktestSubmitAPIView.as_view(), name='api-backtest-submit'),

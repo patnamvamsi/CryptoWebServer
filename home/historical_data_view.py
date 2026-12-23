@@ -4,7 +4,19 @@ from rest_framework import status
 from django.conf import settings
 import psycopg2
 import numpy as np
+import re
 from home.serializers import HistoricalDataRequestSerializer
+from home import us_market_data
+
+_TABLE_PART = re.compile(r"^[a-z0-9_]+$")
+
+
+def _kline_table(exchange, symbol):
+    """<exchange>_<symbol>_kline_1m, refusing anything that is not a plain identifier."""
+    sym = re.sub(r"_+", "_", re.sub(r"[^a-z0-9]", "_", symbol.lower())).strip("_")
+    if not _TABLE_PART.match(exchange or "") or not sym:
+        raise ValueError(f"invalid exchange or symbol: {exchange}/{symbol}")
+    return f"{exchange}_{sym}_kline_1m"
 
 
 class HistoricalDataAPIView(APIView):
@@ -88,6 +100,21 @@ class HistoricalDataAPIView(APIView):
             'volume': sum(k['volume'] for k in klines)
         }
 
+    @staticmethod
+    def _stats(ohlcv_data):
+        if not ohlcv_data:
+            return None
+        prices = [c['close'] for c in ohlcv_data]
+        return {
+            'count': len(ohlcv_data),
+            'first_timestamp': ohlcv_data[0]['timestamp'],
+            'last_timestamp': ohlcv_data[-1]['timestamp'],
+            'min_price': min(prices),
+            'max_price': max(prices),
+            'price_change': prices[-1] - prices[0],
+            'price_change_percent': ((prices[-1] - prices[0]) / prices[0] * 100) if prices[0] != 0 else 0,
+        }
+
     def get(self, request):
         try:
             from home.cache_utils import get_cached_historical_data, cache_historical_data
@@ -122,6 +149,20 @@ class HistoricalDataAPIView(APIView):
                     'cached': True
                 }, status=status.HTTP_200_OK)
 
+            if us_market_data.is_us(exchange):
+                try:
+                    ohlcv_data = us_market_data.fetch_ohlcv(exchange, symbol, timeframe, limit, start_date, end_date)
+                except LookupError as e:
+                    return Response({'success': False, 'error': str(e)}, status=status.HTTP_404_NOT_FOUND)
+                except ValueError as e:
+                    return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                response_data = {'exchange': exchange, 'symbol': symbol.upper(), 'timeframe': timeframe,
+                                 'ohlcv': ohlcv_data, 'stats': self._stats(ohlcv_data),
+                                 'session': 'regular hours' if exchange == 'us_equity' else 'all hours',
+                                 'adjusted': False}
+                cache_historical_data(exchange, symbol, timeframe, limit, response_data, start_date, end_date)
+                return Response({'success': True, 'data': response_data, 'cached': False}, status=status.HTTP_200_OK)
+
             # Calculate how many 1m candles we need
             target_minutes = self.get_timeframe_minutes(timeframe)
             raw_limit = limit * target_minutes if target_minutes > 1 else limit
@@ -138,7 +179,7 @@ class HistoricalDataAPIView(APIView):
             cursor = conn.cursor()
 
             # Build table name: <exchange>_<symbol>_kline_1m
-            table_name = f"{exchange}_{symbol}_kline_1m"
+            table_name = _kline_table(exchange, symbol)
 
             # Build query - note: column names may vary, adjust as needed
             query = f"""
@@ -423,54 +464,62 @@ class PivotTrendlineAPIView(APIView):
             historical_view = HistoricalDataAPIView()
             target_minutes = historical_view.get_timeframe_minutes(timeframe)
             raw_limit = limit * target_minutes if target_minutes > 1 else limit
+            us_bars = None
+            if us_market_data.is_us(exchange):
+                try:
+                    us_bars = us_market_data.fetch_ohlcv(exchange, symbol, timeframe, limit)
+                except LookupError as e:
+                    return Response({'success': False, 'error': str(e)}, status=status.HTTP_404_NOT_FOUND)
+                except ValueError as e:
+                    return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-            # Connect to TimescaleDB
-            conn = psycopg2.connect(
-                host=settings.TIMESCALE_HOST,
-                port=settings.TIMESCALE_PORT,
-                database=settings.TIMESCALE_DB,
-                user=settings.TIMESCALE_USER,
-                password=settings.TIMESCALE_PASSWORD
-            )
-
-            cursor = conn.cursor()
-
-            # Sanitize symbol for table name (same as CryptoMarketData)
-            import re
-            sanitized_symbol = re.sub(r'[^a-zA-Z0-9]', '_', symbol.lower())
-            sanitized_symbol = re.sub(r'_+', '_', sanitized_symbol).strip('_')
-            table_name = f"{exchange}_{sanitized_symbol}_kline_1m"
-
-            query = f"""
-                SELECT open_time as timestamp, open, high, low, close, volume
-                FROM {table_name}
-                ORDER BY open_time DESC LIMIT %s
-            """
-
-            cursor.execute(query, [raw_limit])
-            rows = cursor.fetchall()
-            conn.close()
-
-            # Format data
-            ohlcv_data_1m = [
-                {
-                    'timestamp': row[0].isoformat() if hasattr(row[0], 'isoformat') else str(row[0]),
-                    'open': float(row[1]),
-                    'high': float(row[2]),
-                    'low': float(row[3]),
-                    'close': float(row[4]),
-                    'volume': float(row[5])
-                }
-                for row in rows
-            ]
-            ohlcv_data_1m.reverse()
-
-            # Aggregate if needed
-            if target_minutes > 1:
-                ohlcv_data = historical_view.aggregate_klines(ohlcv_data_1m, target_minutes)
-                ohlcv_data = ohlcv_data[-limit:] if len(ohlcv_data) > limit else ohlcv_data
+            if us_bars is not None:
+                ohlcv_data = us_bars
             else:
-                ohlcv_data = ohlcv_data_1m[-limit:]
+                # Connect to TimescaleDB
+                conn = psycopg2.connect(
+                    host=settings.TIMESCALE_HOST,
+                    port=settings.TIMESCALE_PORT,
+                    database=settings.TIMESCALE_DB,
+                    user=settings.TIMESCALE_USER,
+                    password=settings.TIMESCALE_PASSWORD
+                )
+
+                cursor = conn.cursor()
+
+                # Sanitize symbol for table name (same as CryptoMarketData)
+                table_name = _kline_table(exchange, symbol)
+
+                query = f"""
+                    SELECT open_time as timestamp, open, high, low, close, volume
+                    FROM {table_name}
+                    ORDER BY open_time DESC LIMIT %s
+                """
+
+                cursor.execute(query, [raw_limit])
+                rows = cursor.fetchall()
+                conn.close()
+
+                # Format data
+                ohlcv_data_1m = [
+                    {
+                        'timestamp': row[0].isoformat() if hasattr(row[0], 'isoformat') else str(row[0]),
+                        'open': float(row[1]),
+                        'high': float(row[2]),
+                        'low': float(row[3]),
+                        'close': float(row[4]),
+                        'volume': float(row[5])
+                    }
+                    for row in rows
+                ]
+                ohlcv_data_1m.reverse()
+
+                # Aggregate if needed
+                if target_minutes > 1:
+                    ohlcv_data = historical_view.aggregate_klines(ohlcv_data_1m, target_minutes)
+                    ohlcv_data = ohlcv_data[-limit:] if len(ohlcv_data) > limit else ohlcv_data
+                else:
+                    ohlcv_data = ohlcv_data_1m[-limit:]
 
             # Calculate lookback - auto-scale based on data size for better pivot detection
             if lookback_param is not None:

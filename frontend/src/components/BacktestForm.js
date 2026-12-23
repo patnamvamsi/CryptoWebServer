@@ -1,5 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch } from '../api';
+import SymbolSearch, { venueLabel } from './SymbolSearch';
+
+// The engine backtests these venues; us_futures is chart-only for now.
+const BACKTEST_VENUES = ['binance', 'zerodha', 'us_equity'];
 
 const BacktestForm = ({ onSubmitSuccess }) => {
   const [formData, setFormData] = useState({
@@ -27,6 +31,12 @@ const BacktestForm = ({ onSubmitSuccess }) => {
       defaultStart: '2025-12-01T09:15',
       defaultEnd: '2025-12-30T15:30',
       note: 'Limited data: December 2025 only (Market hours: 9:15 AM - 3:30 PM IST)'
+    },
+    us_equity: {
+      minDate: '1992-01-02',
+      defaultStart: '2015-01-02T00:00',
+      defaultEnd: '2025-12-31T23:59',
+      note: 'Regular hours only (9:30 AM - 4:00 PM ET); long only, whole shares. Prices are NOT split-adjusted: pick a window without splits (SPY, QQQ, IWM have none since 2005)'
     }
   };
 
@@ -56,7 +66,12 @@ const BacktestForm = ({ onSubmitSuccess }) => {
     if (allSymbols.length > 0) {
       const filtered = allSymbols.filter(s => s.exchange.toLowerCase() === formData.exchange.toLowerCase());
       setSymbols(filtered);
-      if (filtered.length > 0 && (!formData.symbol || !filtered.find(s => s.symbol === formData.symbol))) {
+      if (formData.exchange === 'us_equity') {
+        // any catalog symbol may be typed; keep it unless it belongs to another venue
+        if (!formData.symbol || allSymbols.find(s => s.symbol === formData.symbol && s.exchange !== 'us_equity')) {
+          setFormData(prev => ({ ...prev, symbol: 'SPY' }));
+        }
+      } else if (filtered.length > 0 && (!formData.symbol || !filtered.find(s => s.symbol === formData.symbol))) {
         setFormData(prev => ({ ...prev, symbol: filtered[0].symbol }));
       }
       const availability = dataAvailability[formData.exchange.toLowerCase()];
@@ -73,7 +88,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
       const data = await response.json();
       if (data.success) {
         setAllSymbols(data.data);
-        const exchanges = [...new Set(data.data.map(s => s.exchange))];
+        const exchanges = [...new Set(data.data.map(s => s.exchange))].filter(ex => BACKTEST_VENUES.includes(ex));
         setAvailableExchanges(exchanges);
         const defaultExchange = exchanges.includes('binance') ? 'binance' : exchanges[0];
         const filtered = data.data.filter(s => s.exchange.toLowerCase() === defaultExchange.toLowerCase());
@@ -272,17 +287,22 @@ const BacktestForm = ({ onSubmitSuccess }) => {
               <select className="form-select" style={inputStyle} name="exchange" value={formData.exchange}
                 onChange={handleInputChange} required disabled={symbolsLoading}>
                 {symbolsLoading ? <option>Loading...</option> : availableExchanges.length === 0 ? <option>None available</option> :
-                  availableExchanges.map(ex => <option key={ex} value={ex}>{ex.toUpperCase()}</option>)}
+                  availableExchanges.map(ex => <option key={ex} value={ex}>{venueLabel(ex)}</option>)}
               </select>
               <small style={{ color: '#546a7e', fontSize: '11px' }}>Symbols update per exchange</small>
             </div>
             <div className="col-md-4">
-              <label className="form-label">Symbol ({symbols.length})</label>
+              <label className="form-label">Symbol {formData.exchange === 'us_equity' ? '(search)' : `(${symbols.length})`}</label>
+              {formData.exchange === 'us_equity' ? (
+                <SymbolSearch exchange="us_equity" className="form-control" style={inputStyle} value={formData.symbol}
+                              onChange={handleInputChange} required />
+              ) : (
               <select className="form-select" style={inputStyle} name="symbol" value={formData.symbol}
                 onChange={handleInputChange} required disabled={symbolsLoading || symbols.length === 0}>
                 {symbolsLoading ? <option>Loading...</option> : symbols.length === 0 ? <option>No symbols</option> :
                   symbols.map(sym => <option key={`${sym.exchange}-${sym.symbol}`} value={sym.symbol}>{sym.symbol}</option>)}
               </select>
+              )}
             </div>
           </div>
 

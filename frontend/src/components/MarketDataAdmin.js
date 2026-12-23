@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch } from '../api';
+import SymbolSearch from './SymbolSearch';
 
 const MarketDataAdmin = () => {
   const [activeTab, setActiveTab] = useState('binance');
@@ -14,6 +15,11 @@ const MarketDataAdmin = () => {
   const [filteredBinanceSymbols, setFilteredBinanceSymbols] = useState([]);
   const [showBinanceDropdown, setShowBinanceDropdown] = useState(false);
 
+  const [usDataset, setUsDataset] = useState('us_equity');
+  const [usSymbol, setUsSymbol] = useState('SPY');
+  const [optExpiry, setOptExpiry] = useState('');
+  const [optRight, setOptRight] = useState('');
+  const [optStrike, setOptStrike] = useState('');
   const [zerodhaSymbol, setZerodhaSymbol] = useState('');
   const [zerodhaPriority, setZerodhaPriority] = useState('1');
   const [zerodhaState, setZerodhaState] = useState('true');
@@ -220,6 +226,7 @@ const MarketDataAdmin = () => {
         <div className="d-flex" style={{ gap: '4px', backgroundColor: '#1a2836', padding: '4px', borderRadius: '6px' }}>
           <button style={tabStyle(activeTab === 'binance')} onClick={() => setActiveTab('binance')}>Binance</button>
           <button style={tabStyle(activeTab === 'zerodha')} onClick={() => setActiveTab('zerodha')}>Zerodha</button>
+          <button style={tabStyle(activeTab === 'us')} onClick={() => setActiveTab('us')}>US Markets</button>
         </div>
       </div>
 
@@ -270,6 +277,89 @@ const MarketDataAdmin = () => {
               <div className="d-flex gap-2 mt-2">
                 <button className="btn flex-fill" style={btnPrimary} onClick={handleActivateBinanceSymbol} disabled={loading}>Update Status</button>
                 <button className="btn flex-fill" style={btnSecondary} onClick={handleUpdateBinanceMarketData} disabled={loading}>Update Market Data</button>
+              </div>
+            </SectionCard>
+          </div>
+        </div>
+      )}
+
+      {/* US markets (read only: us_* tables loaded by CryptoMarketData) */}
+      {activeTab === 'us' && (
+        <div className="row">
+          <div className="col-lg-4">
+            <SectionCard title="Catalog">
+              <div className="d-grid gap-2">
+                <button className="btn" style={btnPrimary} onClick={() => callAPI('/us/health')} disabled={loading}>US Data Health and Counts</button>
+                <button className="btn" style={btnSecondary} onClick={() => callAPI('/us/symbols?dataset=futures_ohlcv&limit=50')} disabled={loading}>Futures Symbols</button>
+                <button className="btn" style={btnSecondary} onClick={() => callAPI('/us/symbols?dataset=options&limit=100')} disabled={loading}>Option Underlyings</button>
+              </div>
+              <p style={{ color: '#546a7e', fontSize: '11px', marginTop: '8px', marginBottom: 0 }}>
+                1-minute bars, extended hours included; prices are not split-adjusted. Charts and backtests use regular hours.
+              </p>
+            </SectionCard>
+          </div>
+          <div className="col-lg-8">
+            <SectionCard title="Symbol Lookup">
+              <div className="row">
+                <div className="col-md-4 mb-3">
+                  <label className="form-label">Dataset</label>
+                  <select className="form-select" style={inputStyle} value={usDataset} onChange={(e) => setUsDataset(e.target.value)}>
+                    <option value="us_equity">Equities</option>
+                    <option value="options">Options (by underlying)</option>
+                    <option value="us_futures">Futures</option>
+                  </select>
+                </div>
+                <div className="col-md-8 mb-3">
+                  <label className="form-label">Symbol</label>
+                  {usDataset === 'options' ? (
+                    <input className="form-control" style={inputStyle} value={usSymbol} onChange={(e) => setUsSymbol(e.target.value.toUpperCase())} placeholder="Underlying, e.g. SPY" />
+                  ) : (
+                    <SymbolSearch exchange={usDataset} className="form-control" style={inputStyle} value={usSymbol}
+                                  onChange={(e) => setUsSymbol(e.target.value)} />
+                  )}
+                </div>
+              </div>
+              {usDataset === 'options' && (
+                <div className="row">
+                  <div className="col-md-4 mb-3">
+                    <label className="form-label">Expiry</label>
+                    <input type="date" className="form-control" style={inputStyle} value={optExpiry} onChange={(e) => setOptExpiry(e.target.value)} />
+                  </div>
+                  <div className="col-md-4 mb-3">
+                    <label className="form-label">Right</label>
+                    <select className="form-select" style={inputStyle} value={optRight} onChange={(e) => setOptRight(e.target.value)}>
+                      <option value="">Any</option><option value="C">Call</option><option value="P">Put</option>
+                    </select>
+                  </div>
+                  <div className="col-md-4 mb-3">
+                    <label className="form-label">Strike</label>
+                    <input type="number" className="form-control" style={inputStyle} value={optStrike} onChange={(e) => setOptStrike(e.target.value)} />
+                  </div>
+                </div>
+              )}
+              <div className="d-flex gap-2 mt-2">
+                {usDataset === 'us_equity' && (
+                  <>
+                    <button className="btn flex-fill" style={btnPrimary} disabled={loading || !usSymbol}
+                      onClick={() => callAPI(`/us/equity/${encodeURIComponent(usSymbol)}/range`)}>Coverage</button>
+                    <button className="btn flex-fill" style={btnSecondary} disabled={loading || !usSymbol}
+                      onClick={() => callAPI(`/us/equity/${encodeURIComponent(usSymbol)}/latest`)}>Latest Bar</button>
+                  </>
+                )}
+                {usDataset === 'us_futures' && (
+                  <button className="btn flex-fill" style={btnPrimary} disabled={loading || !usSymbol}
+                    onClick={() => callAPI(`/us/futures/${encodeURIComponent(usSymbol)}?order=desc&limit=20`)}>Latest Bars</button>
+                )}
+                {usDataset === 'options' && (
+                  <button className="btn flex-fill" style={btnPrimary} disabled={loading || !usSymbol || !optExpiry}
+                    title={optExpiry ? '' : 'An expiry keeps the query small'}
+                    onClick={() => {
+                      const q = new URLSearchParams({ order: 'desc', limit: '50', expiry: optExpiry });
+                      if (optRight) q.set('right', optRight);
+                      if (optStrike) q.set('strike', optStrike);
+                      callAPI(`/us/options/${encodeURIComponent(usSymbol)}?${q.toString()}`);
+                    }}>Option Bars</button>
+                )}
               </div>
             </SectionCard>
           </div>

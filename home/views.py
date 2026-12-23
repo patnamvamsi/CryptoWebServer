@@ -267,6 +267,15 @@ def get_symbols_from_timescale():
         except Exception as e:
             print(f"Error fetching Zerodha symbols: {e}")
 
+        # US equities and futures: the symbols with the most history (82k equities in all;
+        # the rest through /api/symbols/search).
+        try:
+            from home import us_market_data
+            all_symbols.extend(us_market_data.featured_symbols(cursor))
+        except Exception as e:
+            conn.rollback()
+            print(f"Error fetching US symbols: {e}")
+
         conn.close()
         return all_symbols
 
@@ -306,6 +315,32 @@ class SymbolsAPIView(APIView):
                 'success': False,
                 'error': str(e)
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+class SymbolSearchAPIView(APIView):
+    """Prefix search over a venue's symbols. US venues: us_symbol_catalog; others: the cached list."""
+
+    def get(self, request):
+        from home import us_market_data
+        exchange = request.query_params.get('exchange', 'binance').lower()
+        query = request.query_params.get('q', '')
+        try:
+            limit = max(1, min(int(request.query_params.get('limit', 25)), 100))
+        except ValueError:
+            limit = 25
+        try:
+            if us_market_data.is_us(exchange):
+                results = us_market_data.search_symbols(exchange, query, limit)
+            else:
+                from home.cache_utils import get_cached_symbols
+                symbols = get_cached_symbols() or get_symbols_from_timescale()
+                q = query.strip().upper()
+                results = [s for s in symbols if s['exchange'] == exchange and s['symbol'].upper().startswith(q)][:limit]
+            return Response({'success': True, 'data': results}, status=status.HTTP_200_OK)
+        except ValueError as e:
+            return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as e:
+            return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class BacktestStrategiesAPIView(APIView):

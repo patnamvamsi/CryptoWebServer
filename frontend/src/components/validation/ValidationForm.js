@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { buttonStyle, call, colors, ErrorBox, inputStyle, Panel, show, Table } from './common';
+import SymbolSearch from '../SymbolSearch';
 
-const NSE_TIMEFRAMES = ['1d'];
+// Timeframes each venue supports (engine EXCHANGE_TIMEFRAMES); null = whatever the strategy lists.
+const VENUE_TIMEFRAMES = { binance: null, zerodha: ['1d'], us_equity: ['1h', '4h', '1d'] };
+const VENUES = [['binance', 'BINANCE'], ['zerodha', 'ZERODHA (NSE)'], ['us_equity', 'US EQUITIES']];
+const DEFAULT_SYMBOL = { us_equity: 'SPY' };
 
 // Windows, grids and iteration counts come from the strategy and the profile, so there are no inputs for them.
 const ValidationForm = ({ onSubmitted }) => {
@@ -33,17 +37,22 @@ const ValidationForm = ({ onSubmitted }) => {
     })();
   }, []);
 
-  const strategy = strategies.find(s => s.id === form.strategy);
+  const available = strategies.filter(s => !s.venue_fit || s.venue_fit.includes(form.exchange));
+  const strategy = available.find(s => s.id === form.strategy);
   const profile = profiles.find(p => p.id === form.profile_id);
-  const timeframes = form.exchange === 'zerodha' ? NSE_TIMEFRAMES : (strategy ? strategy.timeframes : ['1d']);
+  const own = strategy ? strategy.timeframes : ['1d'];
+  const venueFrames = VENUE_TIMEFRAMES[form.exchange];
+  const timeframes = venueFrames ? own.filter(t => venueFrames.includes(t)) : own;
   const set = (name, value) => {
     if (name === 'strategy') setChosen({});
     setForm(f => {
       const next = { ...f, [name]: value };
       if (name === 'exchange') {
-        if (value === 'zerodha') next.timeframe = '1d';
+        if (VENUE_TIMEFRAMES[value]) next.timeframe = '1d';
         const first = symbols.find(s => s.exchange.toLowerCase() === value);
-        next.symbol = first ? first.symbol : '';
+        next.symbol = DEFAULT_SYMBOL[value] || (first ? first.symbol : '');
+        const fits = strategies.filter(s => !s.venue_fit || s.venue_fit.includes(value));
+        if (!fits.find(s => s.id === f.strategy) && fits.length) next.strategy = fits[0].id;
       }
       return next;
     });
@@ -78,15 +87,24 @@ const ValidationForm = ({ onSubmitted }) => {
       <ErrorBox>{error}</ErrorBox>
       <form onSubmit={submit}>
         <div className="row">
-          {field('Strategy', 'strategy', select('strategy', strategies.map(s => [s.id, s.name])))}
-          {field('Exchange', 'exchange', select('exchange', [['binance', 'BINANCE'], ['zerodha', 'ZERODHA']]))}
-          {field('Symbol', 'symbol', (
+          {field('Strategy', 'strategy', select('strategy', available.map(s => [s.id, s.name])))}
+          {field('Exchange', 'exchange', select('exchange', VENUES))}
+          {field('Symbol', 'symbol', form.exchange === 'us_equity' ? (
+            <SymbolSearch exchange="us_equity" name="symbol" className="form-control" style={inputStyle} required
+                          value={form.symbol} onChange={e => set('symbol', e.target.value)} />
+          ) : (
             <>
               <input className="form-control" style={inputStyle} list="validation-symbols" required value={form.symbol} onChange={e => set('symbol', e.target.value.toUpperCase())} />
               <datalist id="validation-symbols">{matching.map(s => <option key={s.symbol} value={s.symbol} />)}</datalist>
             </>
           ))}
         </div>
+        {form.exchange === 'us_equity' && (
+          <p style={{ color: colors.muted, fontSize: 12 }}>
+            US equities: regular hours only, long only, whole shares, 1 bp + 5 bps costs, SPY regime labels.
+            Prices are not split-adjusted, so a window containing a probable split is refused at preflight.
+          </p>
+        )}
         {strategy && (
           <p style={{ color: colors.muted, fontSize: 12 }}>
             {strategy.rationale}<br />Degrees of freedom: {strategy.dof} · {strategy.book_refs}

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createChart } from 'lightweight-charts';
 import useWebSocket from '../hooks/useWebSocket';
 import { apiFetch } from '../api';
+import SymbolSearch, { isUsVenue, venueLabel } from './SymbolSearch';
 
 const HistoricalData = () => {
   const [formData, setFormData] = useState({
@@ -142,7 +143,19 @@ const HistoricalData = () => {
     fetchSymbols();
   }, []);
 
+  const lastExchange = useRef(formData.exchange);
   useEffect(() => {
+    const changed = lastExchange.current !== formData.exchange;
+    lastExchange.current = formData.exchange;
+    if (isUsVenue(formData.exchange)) {
+      // any catalog symbol may be typed: only reset when switching venue
+      setRealtimeEnabled(false);
+      if (changed || !formData.symbol) {
+        const first = symbols.find(s => s.exchange.toLowerCase() === formData.exchange.toLowerCase());
+        setFormData(prev => ({ ...prev, symbol: formData.exchange === 'us_equity' ? 'SPY' : (first ? first.symbol : '') }));
+      }
+      return;
+    }
     if (symbols.length > 0) {
       const filtered = symbols.filter(s => s.exchange.toLowerCase() === formData.exchange.toLowerCase());
       if (filtered.length > 0 && (!formData.symbol || !filtered.find(s => s.symbol === formData.symbol))) {
@@ -1391,17 +1404,25 @@ const HistoricalData = () => {
                 <label className="form-label text-light mb-2 fw-semibold">Exchange</label>
                 <select className="form-select py-2" style={inputStyle} name="exchange" value={formData.exchange} onChange={handleInputChange} required>
                   {availableExchanges.map(ex => (
-                    <option key={ex} value={ex}>{ex.toUpperCase()}</option>
+                    <option key={ex} value={ex}>{venueLabel(ex)}</option>
                   ))}
                 </select>
               </div>
               <div className="col-md-3">
                 <label className="form-label text-light mb-2 fw-semibold">Symbol</label>
+                {isUsVenue(formData.exchange) ? (
+                  <SymbolSearch exchange={formData.exchange} value={formData.symbol} onChange={handleInputChange}
+                                style={inputStyle} required />
+                ) : (
                 <select className="form-select py-2" style={inputStyle} name="symbol" value={formData.symbol} onChange={handleInputChange} required>
                   {getFilteredSymbols().map(sym => (
                     <option key={`${sym.exchange}-${sym.symbol}`} value={sym.symbol}>{sym.symbol}</option>
                   ))}
                 </select>
+                )}
+                {formData.exchange === 'us_equity' && (
+                  <small className="text-muted d-block mt-1">Regular hours (09:30-16:00 ET); prices not split-adjusted</small>
+                )}
               </div>
               <div className="col-md-3">
                 <label className="form-label text-light mb-2 fw-semibold">Timeframe</label>
@@ -1582,6 +1603,7 @@ const HistoricalData = () => {
                       position: 'relative'
                     }}
                     onClick={() => setRealtimeEnabled(!realtimeEnabled)}
+                    disabled={isUsVenue(formData.exchange)}
                     title={realtimeEnabled ? 'Disable real-time updates' : 'Enable real-time updates'}
                   >
                     {realtimeEnabled ? '🔴 Live' : '⚪ Live'}

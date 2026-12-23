@@ -155,3 +155,59 @@ class StrategyChoiceTests(Base):
         post = self.upstream(reply=Reply(200, {}))
         self.assertEqual(self.submit('rsi').status_code, 502)
         post.assert_not_called()
+
+
+class UsMarketDataTests(Base):
+    """US venues: SQL shape, symbol checks, view routing (database mocked)."""
+
+    def test_equity_sql_is_regular_hours_and_open_anchored(self):
+        from home import us_market_data as us
+        sql = us.bars_sql('us_equity', '1h')
+        self.assertIn("TIME '09:30'", sql)
+        self.assertIn('2000-01-03 09:30:00', sql)
+        self.assertIn('lt::date', us.bars_sql('us_equity', '1d'))
+        futures = us.bars_sql('us_futures', '1d')
+        self.assertNotIn("TIME '09:30'", futures)
+        self.assertIn("INTERVAL '6 hours'", futures)
+
+    def test_symbols_are_checked_and_timestamps_carry_utc(self):
+        from datetime import date, datetime
+        from home import us_market_data as us
+        self.assertEqual(us.norm_symbol(' brk.b '), 'BRK.B')
+        for bad in ('', 'A;DROP', 'x' * 21):
+            with self.assertRaises(ValueError):
+                us.norm_symbol(bad)
+        self.assertEqual(us._iso(date(2024, 7, 1)), '2024-07-01T00:00:00+00:00')
+        self.assertEqual(us._iso(datetime(2024, 7, 1, 13, 30)), '2024-07-01T13:30:00+00:00')
+
+    def test_kline_table_refuses_injection(self):
+        from home.historical_data_view import _kline_table
+        self.assertEqual(_kline_table('binance', 'BTCUSDT'), 'binance_btcusdt_kline_1m')
+        with self.assertRaises(ValueError):
+            _kline_table('binance; drop table x', 'BTCUSDT')
+
+    def test_historical_view_routes_us_venues(self):
+        bars = [{'timestamp': '2024-07-01T00:00:00+00:00', 'open': 1.0, 'high': 2.0, 'low': 0.5, 'close': 1.5,
+                 'volume': 10.0}]
+        with mock.patch('home.us_market_data.fetch_ohlcv', return_value=bars) as fetch, \
+                mock.patch('home.cache_utils.get_cached_historical_data', return_value=None), \
+                mock.patch('home.cache_utils.cache_historical_data'):
+            r = self.client.get('/api/historical/data', {'exchange': 'us_equity', 'symbol': 'spy', 'timeframe': '1d'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['data']['session'], 'regular hours')
+        self.assertFalse(r.data['data']['adjusted'])
+        self.assertEqual(fetch.call_args[0][:3], ('us_equity', 'spy', '1d'))
+
+    def test_unknown_us_symbol_is_404(self):
+        with mock.patch('home.us_market_data.fetch_ohlcv', side_effect=LookupError('no us_equity data for ZZZZ')), \
+                mock.patch('home.cache_utils.get_cached_historical_data', return_value=None):
+            r = self.client.get('/api/historical/data', {'exchange': 'us_equity', 'symbol': 'ZZZZ'})
+        self.assertEqual(r.status_code, 404)
+
+    def test_symbol_search_uses_the_catalog_for_us(self):
+        hits = [{'exchange': 'us_equity', 'symbol': 'AAPL', 'first_ts': None, 'last_ts': None, 'rows': 1}]
+        with mock.patch('home.us_market_data.search_symbols', return_value=hits) as search:
+            r = self.client.get('/api/symbols/search', {'exchange': 'us_equity', 'q': 'AA'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['data'], hits)
+        search.assert_called_once_with('us_equity', 'AA', 25)
