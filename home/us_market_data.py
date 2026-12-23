@@ -1,0 +1,140 @@
+"""US market data from the shared TimescaleDB (CryptoMarketData's us_* tables; read only).
+
+Venues:
+- ``us_equity``  -> us_equity_ohlcv. Regular hours only (09:30-16:00 New York), buckets anchored
+  at the open, daily bars labelled with the trade date: the same bars CryptoTAEngine backtests on.
+- ``us_futures`` -> us_futures_ohlcv (ES, NQ, GC, SI). Nearly 24h: intraday buckets in UTC,
+  daily bars by CME trade date (the session that opens 18:00 New York belongs to the next day).
+
+Prices are as stored: NOT adjusted for splits or dividends. Bars are aggregated in SQL so a
+daily chart over years never pulls minute rows into Python.
+"""
+import re
+from datetime import datetime, timedelta, timezone
+
+import psycopg2
+from django.conf import settings
+
+US_VENUES = ("us_equity", "us_futures")
+TABLES = {"us_equity": "us_equity_ohlcv", "us_futures": "us_futures_ohlcv"}
+CATALOG_DATASET = {"us_equity": "equity", "us_futures": "futures_ohlcv"}
+FRAME_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": None}
+BARS_PER_DAY = {"us_equity": {"1m": 390, "5m": 78, "15m": 26, "30m": 13, "1h": 7, "4h": 2, "1d": 1},
+                "us_futures": {"1m": 1380, "5m": 276, "15m": 92, "30m": 46, "1h": 23, "4h": 6, "1d": 1}}
+FEATURED_LIMIT = 300
+_SYMBOL_RE = re.compile(r"^[A-Z0-9._-]{1,20}$")
+_RTH = ("lt::time >= TIME '09:30' AND lt::time < TIME '16:00' AND extract(isodow FROM lt) < 6")
+
+
+def is_us(exchange):
+    return (exchange or "").lower() in US_VENUES
+
+
+def norm_symbol(symbol):
+    s = (symbol or "").strip().upper()
+    if not _SYMBOL_RE.match(s):
+        raise ValueError(f"invalid US symbol: {symbol!r}")
+    return s
+
+
+def connect():
+    return psycopg2.connect(host=settings.TIMESCALE_HOST, port=settings.TIMESCALE_PORT,
+                            database=settings.TIMESCALE_DB, user=settings.TIMESCALE_USER,
+                            password=settings.TIMESCALE_PASSWORD)
+
+
+def bars_sql(exchange, timeframe):
+    """Bars for %(symbol)s with %(start)s <= time <= %(end)s; returns (bucket_utc, o, h, l, c, v).
+    Daily buckets come back as dates."""
+    minutes = FRAME_MINUTES[timeframe]
+    table = TABLES[exchange]
+    base = (f"SELECT time, open, high, low, close, volume, (time AT TIME ZONE 'America/New_York') AS lt "
+            f"FROM {table} WHERE symbol = %(symbol)s AND time >= %(start)s AND time <= %(end)s")
+    where = f"WHERE {_RTH}" if exchange == "us_equity" else ""
+    if minutes == 1:
+        return (f"WITH m AS ({base}) SELECT time, open, high, low, close, volume FROM m {where} ORDER BY time")
+    if minutes is None:
+        bucket = "lt::date" if exchange == "us_equity" else "(lt + INTERVAL '6 hours')::date"
+    elif exchange == "us_equity":
+        bucket = (f"(time_bucket(INTERVAL '{minutes} minutes', lt, TIMESTAMP '2000-01-03 09:30:00') "
+                  f"AT TIME ZONE 'America/New_York')")
+    else:
+        bucket = f"time_bucket(INTERVAL '{minutes} minutes', time)"
+    return (f"WITH m AS ({base}) SELECT {bucket} AS bucket, first(open, time), max(high), min(low), "
+            f"last(close, time), sum(volume) FROM m {where} GROUP BY 1 ORDER BY 1")
+
+
+def _iso(value):
+    """UTC ISO-8601 with an explicit offset (browsers read a bare timestamp as local time)."""
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
+    return datetime(value.year, value.month, value.day, tzinfo=timezone.utc).isoformat()   # a trade date
+
+
+def catalog_range(cursor, exchange, symbol):
+    cursor.execute("SELECT first_ts, last_ts, rows FROM us_symbol_catalog WHERE dataset = %s AND symbol = %s",
+                   (CATALOG_DATASET[exchange], symbol))
+    return cursor.fetchone()
+
+
+def fetch_ohlcv(exchange, symbol, timeframe, limit=100, start_date=None, end_date=None):
+    """List of {timestamp (UTC ISO), open, high, low, close, volume}, oldest first, at most ``limit``
+    (the most recent when no start is given). Raises LookupError for an unknown symbol."""
+    exchange = exchange.lower()
+    sym = norm_symbol(symbol)
+    if timeframe not in FRAME_MINUTES:
+        raise ValueError(f"unsupported timeframe {timeframe}")
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute("SET LOCAL statement_timeout = '30s'")
+        found = catalog_range(cur, exchange, sym)
+        if found is None:
+            raise LookupError(f"no {exchange} data for {sym}")
+        end = end_date or found[1]
+        if start_date is None:
+            per_day = BARS_PER_DAY[exchange][timeframe]
+            start = end - timedelta(days=limit / per_day * 1.6 + 5)
+        else:
+            start = start_date
+        cur.execute(bars_sql(exchange, timeframe), {"symbol": sym, "start": start, "end": end})
+        rows = cur.fetchall()
+        conn.rollback()
+    finally:
+        conn.close()
+    out = [{"timestamp": _iso(r[0]), "open": float(r[1]), "high": float(r[2]), "low": float(r[3]),
+            "close": float(r[4]), "volume": float(r[5] or 0)} for r in rows if r[1] is not None]
+    if start_date is None:
+        return out[-limit:]
+    return out[:limit]
+
+
+def featured_symbols(cursor):
+    """The symbols with the most history per US venue, for dropdowns; anything else via search."""
+    out = []
+    for exchange, dataset in CATALOG_DATASET.items():
+        cursor.execute("SELECT symbol, rows FROM us_symbol_catalog WHERE dataset = %s "
+                       "ORDER BY rows DESC, symbol LIMIT %s", (dataset, FEATURED_LIMIT))
+        out += [{"exchange": exchange, "symbol": r[0], "base_asset": r[0], "quote_asset": "USD",
+                 "active": True, "priority": 0} for r in cursor.fetchall()]
+    return out
+
+
+def search_symbols(exchange, query, limit=25):
+    exchange = exchange.lower()
+    q = (query or "").strip().upper()
+    if not re.match(r"^[A-Z0-9._-]{0,20}$", q):
+        raise ValueError("invalid search text")
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT symbol, first_ts, last_ts, rows FROM us_symbol_catalog WHERE dataset = %s "
+                    "AND symbol LIKE %s ORDER BY (symbol = %s) DESC, rows DESC, symbol LIMIT %s",
+                    (CATALOG_DATASET[exchange], q.replace("_", r"\_") + "%", q, limit))
+        rows = cur.fetchall()
+    finally:
+        conn.close()
+    return [{"exchange": exchange, "symbol": r[0], "first_ts": _iso(r[1]) if r[1] else None,
+             "last_ts": _iso(r[2]) if r[2] else None, "rows": int(r[3] or 0)} for r in rows]

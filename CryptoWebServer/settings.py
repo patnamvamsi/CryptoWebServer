@@ -11,34 +11,93 @@ https://docs.djangoproject.com/en/1.11/ref/settings/
 """
 
 import os
+from datetime import timedelta
+from urllib.parse import urlparse
+
 import dotenv
 
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STATIC_DIR = os.path.join(BASE_DIR,'static')
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/1.11/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'oll2s#^&o6g3xdo^sve73%1wvc_r#ms&_h4=06ygp!3nmhq4u1'
-
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
-
 dotenv_file = os.path.join(BASE_DIR, ".env")
 if os.path.isfile(dotenv_file):
     dotenv.load_dotenv(dotenv_file)
+_platform_env = os.path.join(os.path.dirname(BASE_DIR), ".env")
+if os.path.isfile(_platform_env):
+    dotenv.load_dotenv(_platform_env, override=False)
 
-BINANCE_API_KEY =  os.environ['BINANCE_API_KEY']
-BINANCE_API_SECRET =  os.environ['BINANCE_API_SECRET']
-APP_NAME =  os.environ['APP_NAME']
-WEB_SERVER = os.environ['WEB_SERVER']
-TA_ENGINE = os.environ['TA_ENGINE']
-MARKET_DATA = os.environ['MARKET_DATA']
-SENTIMENT_ENGINE = os.environ['SENTIMENT_ENGINE']
+_COMMITTED_SECRET = 'oll2s#^&o6g3xdo^sve73%1wvc_r#ms&_h4=06ygp!3nmhq4u1'
+SECRET_KEY = os.environ.get('SECRET_KEY') or os.environ.get('DJANGO_SECRET_KEY') or ''
+if not SECRET_KEY or SECRET_KEY == _COMMITTED_SECRET:
+    raise RuntimeError(
+        "SECRET_KEY / DJANGO_SECRET_KEY must be set in the environment and "
+        "must not be the historically committed default."
+    )
 
-ALLOWED_HOSTS = [os.environ['ALLOWED_HOSTS']]
+DEBUG = os.environ.get('DEBUG', 'false').lower() in ('1', 'true', 'yes')
+
+BINANCE_API_KEY = os.environ.get('BINANCE_API_KEY', '')
+BINANCE_API_SECRET = os.environ.get('BINANCE_API_SECRET', '')
+
+# Zerodha Configuration
+ZERODHA_API_KEY = os.environ.get('ZERODHA_API_KEY', '')
+ZERODHA_API_SECRET = os.environ.get('ZERODHA_API_SECRET', '')
+ZERODHA_ACCESS_TOKEN = os.environ.get('ZERODHA_ACCESS_TOKEN', '')
+
+# Redis Configuration
+REDIS_HOST = os.environ.get('REDIS_HOST', 'localhost')
+REDIS_PORT = os.environ.get('REDIS_PORT', '6379')
+REDIS_DB = os.environ.get('REDIS_DB', '0')
+
+# Kafka Configuration (for real-time price updates from CryptoMarketData)
+KAFKA_BOOTSTRAP_SERVERS = os.environ.get('KAFKA_BOOTSTRAP_SERVERS', 'kafka:9092')
+ENABLE_KAFKA_CONSUMER = os.environ.get('ENABLE_KAFKA_CONSUMER', 'True').lower() == 'true'
+
+APP_NAME = os.environ.get('APP_NAME', 'VRITTI')
+
+# Service URLs. Prefer the compose-injected *_URL vars. Fall back to HOST:PORT
+# so existing local .env files keep working.
+MARKET_DATA_URL = os.environ.get('MARKET_DATA_URL', 'http://127.0.0.1:8002').rstrip('/')
+
+_ta_url = os.environ.get('TA_ENGINE_URL')
+if _ta_url:
+    TA_ENGINE_URL = _ta_url.rstrip('/')
+    _parsed = urlparse(TA_ENGINE_URL)
+    TA_ENGINE_HOST = f"{_parsed.scheme}://{_parsed.hostname}" if _parsed.hostname else TA_ENGINE_URL
+    TA_ENGINE_PORT = str(_parsed.port or 8001)
+else:
+    TA_ENGINE_HOST = os.environ.get('TA_ENGINE_HOST', 'http://127.0.0.1')
+    TA_ENGINE_PORT = os.environ.get('TA_ENGINE_PORT', '8001')
+    TA_ENGINE_URL = f"{TA_ENGINE_HOST}:{TA_ENGINE_PORT}".rstrip('/')
+TA_ENGINE = TA_ENGINE_URL
+
+SENTIMENT_ENGINE_URL = os.environ.get(
+    'SENTIMENT_ENGINE_URL',
+    os.environ.get('SENTIMENT_ENGINE', 'http://127.0.0.1:8004'),
+)
+if SENTIMENT_ENGINE_URL:
+    SENTIMENT_ENGINE_URL = SENTIMENT_ENGINE_URL.rstrip('/')
+
+DECISION_ENGINE_URL = os.environ.get(
+    'DECISION_ENGINE_URL',
+    'http://127.0.0.1:8003',
+).rstrip('/')
+SERVICE_API_KEY = os.environ.get('SERVICE_API_KEY', '')
+
+# TimescaleDB Configuration (shared with CryptoMarketData)
+TIMESCALE_HOST = os.environ.get('TIMESCALE_HOST', 'localhost')
+TIMESCALE_PORT = os.environ.get('TIMESCALE_PORT', '5432')
+TIMESCALE_DB = os.environ.get('TIMESCALE_DB', 'market_data')
+TIMESCALE_USER = os.environ.get('TIMESCALE_USER', 'postgres')
+TIMESCALE_PASSWORD = os.environ.get('TIMESCALE_PASSWORD', 'postgres')
+
+_allowed = os.environ.get('ALLOWED_HOSTS', 'localhost,127.0.0.1')
+ALLOWED_HOSTS = [h.strip() for h in _allowed.split(',') if h.strip()]
+if 'localhost' not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append('localhost')
 
 
 # Application definition
@@ -50,10 +109,34 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'channels',
+    'rest_framework',
+    'home.apps.HomeConfig',
+    'frontend.apps.FrontendConfig',
+    'rest_framework_simplejwt',
 ]
+
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
+    ),
+    'DEFAULT_PERMISSION_CLASSES': (
+        'rest_framework.permissions.IsAuthenticated',
+    ),
+}
+
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=12),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'AUTH_HEADER_TYPES': ('Bearer',),
+}
+
+VRITTI_OPERATOR_USERNAME = os.environ.get('VRITTI_OPERATOR_USERNAME', '')
+VRITTI_OPERATOR_PASSWORD = os.environ.get('VRITTI_OPERATOR_PASSWORD', '')
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',  # Serve static files with Daphne/ASGI
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -67,7 +150,7 @@ ROOT_URLCONF = 'CryptoWebServer.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': ['home/../templates', 'home/../static'],
+        'DIRS': [],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -81,15 +164,31 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = 'CryptoWebServer.wsgi.application'
+ASGI_APPLICATION = 'CryptoWebServer.asgi.application'
+
+# Channel Layers Configuration (for WebSocket support)
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        'CONFIG': {
+            "hosts": [(REDIS_HOST, int(REDIS_PORT))],
+        },
+    },
+}
 
 
 # Database
 # https://docs.djangoproject.com/en/1.11/ref/settings/#databases
+# Using TimescaleDB (PostgreSQL) for all Django models
 
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': os.path.join(BASE_DIR, 'db.sqlite3'),
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': TIMESCALE_DB,
+        'USER': TIMESCALE_USER,
+        'PASSWORD': TIMESCALE_PASSWORD,
+        'HOST': TIMESCALE_HOST,
+        'PORT': TIMESCALE_PORT,
     }
 }
 
@@ -131,4 +230,27 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/1.11/howto/static-files/
 
 STATIC_URL = '/static/'
-STATICFILES_DIRS = [STATIC_DIR,]
+STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
+
+# WhiteNoise configuration for serving static files with Daphne/ASGI
+WHITENOISE_USE_FINDERS = True
+WHITENOISE_AUTOREFRESH = True if DEBUG else False
+
+
+# Cache Configuration
+# Redis cache for market data (symbols, OHLCV)
+CACHES = {
+    'default': {
+        'BACKEND': 'django_redis.cache.RedisCache',
+        'LOCATION': f'redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}',
+        'OPTIONS': {
+            'CLIENT_CLASS': 'django_redis.client.DefaultClient',
+            'SOCKET_CONNECT_TIMEOUT': 5,
+            'SOCKET_TIMEOUT': 5,
+            'RETRY_ON_TIMEOUT': True,
+            'MAX_CONNECTIONS': 50,
+        },
+        'KEY_PREFIX': 'vritti',
+        'TIMEOUT': 300,  # Default TTL: 5 minutes
+    }
+}
