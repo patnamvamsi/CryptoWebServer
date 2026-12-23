@@ -1,9 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch } from '../api';
 import SymbolSearch, { venueLabel } from './SymbolSearch';
+import { FUTURES_CONTRACTS } from './validation/ValidationForm';
 
-// The engine backtests these venues; us_futures is chart-only for now.
-const BACKTEST_VENUES = ['binance', 'zerodha', 'us_equity'];
+// The engine backtests these venues (us_futures: signal strategies on daily bars, micros by default).
+const BACKTEST_VENUES = ['binance', 'zerodha', 'us_equity', 'us_futures'];
+const FUTURES_CAPITAL = 100000;
+// The legacy rsi/macd/bollinger engine has no futures account: signal strategies that list the venue.
+const fitsFutures = s => s.engine === 'signal' && (!s.venue_fit || s.venue_fit.includes('us_futures'));
 
 const BacktestForm = ({ onSubmitSuccess }) => {
   const [formData, setFormData] = useState({
@@ -37,6 +41,12 @@ const BacktestForm = ({ onSubmitSuccess }) => {
       defaultStart: '2015-01-02T00:00',
       defaultEnd: '2025-12-31T23:59',
       note: 'Regular hours only (9:30 AM - 4:00 PM ET); long only, whole shares. Prices are adjusted for splits and dividends; a split with no recorded corporate action (delisted symbols) is refused'
+    },
+    us_futures: {
+      minDate: '2016-06-01',
+      defaultStart: '2016-06-01T00:00',
+      defaultEnd: '2026-10-16T23:59',
+      note: 'ES/NQ 2016-06 onwards, daily bars by CME trade date, roll-adjusted. Whole contracts at 1x notional (one MES is ~$30k), per-contract commission and tick slippage, roll costs, T-bill interest. Signal strategies only'
     }
   };
 
@@ -64,9 +74,22 @@ const BacktestForm = ({ onSubmitSuccess }) => {
 
   useEffect(() => {
     if (allSymbols.length > 0) {
-      const filtered = allSymbols.filter(s => s.exchange.toLowerCase() === formData.exchange.toLowerCase());
+      const filtered = formData.exchange === 'us_futures'
+        ? FUTURES_CONTRACTS.map(([symbol]) => ({ exchange: 'us_futures', symbol }))
+        : allSymbols.filter(s => s.exchange.toLowerCase() === formData.exchange.toLowerCase());
       setSymbols(filtered);
-      if (formData.exchange === 'us_equity') {
+      if (formData.exchange === 'us_futures') {
+        const fits = strategyOptions.filter(fitsFutures);
+        const nextStrategy = fits.find(s => s.id === formData.strategy) || !fits.length ? formData.strategy : fits[0].id;
+        if (nextStrategy !== formData.strategy) setParameters(fits[0].parameters || {});
+        setFormData(prev => ({
+          ...prev,
+          strategy: nextStrategy,
+          symbol: filtered.find(s => s.symbol === prev.symbol) ? prev.symbol : 'MES',
+          timeframe: '1d',
+          initial_capital: Math.max(Number(prev.initial_capital) || 0, FUTURES_CAPITAL),
+        }));
+      } else if (formData.exchange === 'us_equity') {
         // any catalog symbol may be typed; keep it unless it belongs to another venue
         if (!formData.symbol || allSymbols.find(s => s.symbol === formData.symbol && s.exchange !== 'us_equity')) {
           setFormData(prev => ({ ...prev, symbol: 'SPY' }));
@@ -79,7 +102,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
         setFormData(prev => ({ ...prev, start_date: availability.defaultStart, end_date: availability.defaultEnd }));
       }
     }
-  }, [formData.exchange, allSymbols]);
+  }, [formData.exchange, allSymbols, strategyOptions]);
 
   const fetchSymbols = async () => {
     try {
@@ -277,7 +300,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
             <div className="col-md-4">
               <label className="form-label">Strategy</label>
               <select className="form-select" style={inputStyle} name="strategy" value={formData.strategy} onChange={handleInputChange} required>
-                {strategyOptions.map(s => (
+                {strategyOptions.filter(s => formData.exchange !== 'us_futures' || fitsFutures(s)).map(s => (
                   <option key={s.id} value={s.id}>{s.name || s.id}</option>
                 ))}
               </select>
@@ -350,6 +373,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
               <select className="form-select" style={inputStyle} name="timeframe" value={formData.timeframe} onChange={handleInputChange} required>
                 {[['1m', '1 Min'], ['5m', '5 Min'], ['15m', '15 Min'], ['30m', '30 Min'], ['1h', '1 Hour'], ['4h', '4 Hours'], ['1d', '1 Day']]
                   .filter(([value]) => {
+                    if (formData.exchange === 'us_futures' && value !== '1d') return false;
                     const option = strategyOptions.find(s => s.id === formData.strategy);
                     return !option || !option.timeframes || option.timeframes.includes(value);
                   })
