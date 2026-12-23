@@ -159,7 +159,7 @@ class HistoricalDataAPIView(APIView):
                 response_data = {'exchange': exchange, 'symbol': symbol.upper(), 'timeframe': timeframe,
                                  'ohlcv': ohlcv_data, 'stats': self._stats(ohlcv_data),
                                  'session': 'regular hours' if exchange == 'us_equity' else 'all hours',
-                                 'adjusted': False}
+                                 'adjusted': 'splits' if exchange == 'us_equity' else False}
                 cache_historical_data(exchange, symbol, timeframe, limit, response_data, start_date, end_date)
                 return Response({'success': True, 'data': response_data, 'cached': False}, status=status.HTTP_200_OK)
 

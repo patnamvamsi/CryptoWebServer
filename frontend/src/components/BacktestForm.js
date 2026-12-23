@@ -36,7 +36,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
       minDate: '1992-01-02',
       defaultStart: '2015-01-02T00:00',
       defaultEnd: '2025-12-31T23:59',
-      note: 'Regular hours only (9:30 AM - 4:00 PM ET); long only, whole shares. Prices are NOT split-adjusted: pick a window without splits (SPY, QQQ, IWM have none since 2005)'
+      note: 'Regular hours only (9:30 AM - 4:00 PM ET); long only, whole shares. Prices are adjusted for splits and dividends; a split with no recorded corporate action (delisted symbols) is refused'
     }
   };
 

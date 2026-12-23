@@ -102,7 +102,7 @@ const ValidationForm = ({ onSubmitted }) => {
         {form.exchange === 'us_equity' && (
           <p style={{ color: colors.muted, fontSize: 12 }}>
             US equities: regular hours only, long only, whole shares, 1 bp + 5 bps costs, SPY regime labels.
-            Prices are not split-adjusted, so a window containing a probable split is refused at preflight.
+            Prices are adjusted for recorded splits and dividends; a window with a split-like gap that no recorded action explains is refused at preflight.
           </p>
         )}
         {strategy && (

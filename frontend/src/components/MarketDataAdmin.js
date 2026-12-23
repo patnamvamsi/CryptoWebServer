@@ -294,7 +294,7 @@ const MarketDataAdmin = () => {
                 <button className="btn" style={btnSecondary} onClick={() => callAPI('/us/symbols?dataset=options&limit=100')} disabled={loading}>Option Underlyings</button>
               </div>
               <p style={{ color: '#546a7e', fontSize: '11px', marginTop: '8px', marginBottom: 0 }}>
-                1-minute bars, extended hours included; prices are not split-adjusted. Charts and backtests use regular hours.
+                1-minute bars, extended hours included, stored as traded. Charts are split-adjusted; backtests adjust for splits and dividends (US corporate actions from Yahoo). Both use regular hours.
               </p>
             </SectionCard>
           </div>

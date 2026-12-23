@@ -170,6 +170,25 @@ class UsMarketDataTests(Base):
         self.assertNotIn("TIME '09:30'", futures)
         self.assertIn("INTERVAL '6 hours'", futures)
 
+    def test_equity_sql_keeps_one_source_per_session(self):
+        from home import us_market_data as us
+        sql = us.bars_sql('us_equity', '1d')
+        self.assertIn("PARTITION BY lt::date", sql)
+        self.assertIn("us_corporate_actions", sql)
+        self.assertIn("DATE '2026-10-23'", sql)
+        self.assertNotIn('us_corporate_actions', us.bars_sql('us_futures', '1h'))
+
+    def test_split_adjust_back_adjusts_before_ex_date_up_to_end(self):
+        from datetime import date, datetime, timezone
+        from home import us_market_data as us
+        rows = [(date(2020, 8, 28), 500.0, 504.0, 496.0, 499.0, 10.0),
+                (date(2020, 8, 31), 127.0, 131.0, 126.0, 129.0, 50.0)]
+        out = us.split_adjust(rows, [(date(2020, 8, 31), 4), (date(2024, 6, 10), 10)], datetime(2020, 9, 1))
+        self.assertEqual(out[0][1:], (125.0, 126.0, 124.0, 124.75, 40.0))
+        self.assertEqual(out[1], rows[1])
+        intraday = [(datetime(2020, 8, 28, 19, 30, tzinfo=timezone.utc), 500.0, 500.0, 500.0, 500.0, 1.0)]
+        self.assertEqual(us.split_adjust(intraday, [(date(2020, 8, 31), 4)], date(2020, 8, 31))[0][4], 125.0)
+
     def test_symbols_are_checked_and_timestamps_carry_utc(self):
         from datetime import date, datetime
         from home import us_market_data as us
@@ -195,7 +214,7 @@ class UsMarketDataTests(Base):
             r = self.client.get('/api/historical/data', {'exchange': 'us_equity', 'symbol': 'spy', 'timeframe': '1d'})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.data['data']['session'], 'regular hours')
-        self.assertFalse(r.data['data']['adjusted'])
+        self.assertEqual(r.data['data']['adjusted'], 'splits')
         self.assertEqual(fetch.call_args[0][:3], ('us_equity', 'spy', '1d'))
 
     def test_unknown_us_symbol_is_404(self):

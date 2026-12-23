@@ -1421,7 +1421,7 @@ const HistoricalData = () => {
                 </select>
                 )}
                 {formData.exchange === 'us_equity' && (
-                  <small className="text-muted d-block mt-1">Regular hours (09:30-16:00 ET); prices not split-adjusted</small>
+                  <small className="text-muted d-block mt-1">Regular hours (09:30-16:00 ET); split-adjusted</small>
                 )}
               </div>
               <div className="col-md-3">

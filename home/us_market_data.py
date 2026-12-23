@@ -6,8 +6,9 @@ Venues:
 - ``us_futures`` -> us_futures_ohlcv (ES, NQ, GC, SI). Nearly 24h: intraday buckets in UTC,
   daily bars by CME trade date (the session that opens 18:00 New York belongs to the next day).
 
-Prices are as stored: NOT adjusted for splits or dividends. Bars are aggregated in SQL so a
-daily chart over years never pulls minute rows into Python.
+Equity prices are split-adjusted (us_corporate_actions, anchored at the chart's last bar) and
+not dividend-adjusted; futures are as stored. Bars are aggregated in SQL so a daily chart over
+years never pulls minute rows into Python.
 """
 import re
 from datetime import datetime, timedelta, timezone
@@ -43,16 +44,44 @@ def connect():
                             password=settings.TIMESCALE_PASSWORD)
 
 
+# h0d4r1 stock minutes are split-adjusted (through its last bar, 2026-10-23); mito0o852 and live
+# bars are raw. Same rule as the TA engine (CryptoTAEngine app/data/us_market.py).
+GAP_FILL_SOURCE = "h0d4r1"
+GAP_FILL_ADJUSTED_THROUGH = "2026-10-23"
+
+
+def equity_raw_sql():
+    """Regular-hours equity minutes in raw prices, one source per session: sessions with any
+    raw row use only raw rows; h0d4r1-only sessions are converted back with the recorded splits."""
+    return (
+        "WITH m AS (SELECT time, open, high, low, close, volume, source, "
+        "(time AT TIME ZONE 'America/New_York') AS lt FROM us_equity_ohlcv "
+        "WHERE symbol = %(symbol)s AND time >= %(start)s AND time <= %(end)s), "
+        f"r AS (SELECT *, bool_or(source IS DISTINCT FROM '{GAP_FILL_SOURCE}') "
+        f"OVER (PARTITION BY lt::date) AS has_raw FROM m WHERE {_RTH}), "
+        "k AS (SELECT d, coalesce((SELECT exp(sum(ln(a.ratio))) FROM us_corporate_actions a "
+        "WHERE a.symbol = %(symbol)s AND a.action = 'split' AND a.ratio > 0 AND a.ex_date > d "
+        f"AND a.ex_date <= DATE '{GAP_FILL_ADJUSTED_THROUGH}'), 1)::float8 AS k "
+        "FROM (SELECT DISTINCT lt::date AS d FROM r WHERE NOT has_raw) s) "
+        "SELECT r.time, r.lt, r.open * coalesce(k.k, 1) AS open, r.high * coalesce(k.k, 1) AS high, "
+        "r.low * coalesce(k.k, 1) AS low, r.close * coalesce(k.k, 1) AS close, "
+        "r.volume / coalesce(k.k, 1) AS volume FROM r LEFT JOIN k ON k.d = r.lt::date "
+        f"WHERE NOT r.has_raw OR r.source IS DISTINCT FROM '{GAP_FILL_SOURCE}'")
+
+
 def bars_sql(exchange, timeframe):
     """Bars for %(symbol)s with %(start)s <= time <= %(end)s; returns (bucket_utc, o, h, l, c, v).
-    Daily buckets come back as dates."""
+    Daily buckets come back as dates. Equities: regular hours, raw prices (see equity_raw_sql)."""
     minutes = FRAME_MINUTES[timeframe]
     table = TABLES[exchange]
-    base = (f"SELECT time, open, high, low, close, volume, (time AT TIME ZONE 'America/New_York') AS lt "
-            f"FROM {table} WHERE symbol = %(symbol)s AND time >= %(start)s AND time <= %(end)s")
-    where = f"WHERE {_RTH}" if exchange == "us_equity" else ""
+    if exchange == "us_equity":
+        base, where = equity_raw_sql(), ""
+    else:
+        base = (f"SELECT time, open, high, low, close, volume, (time AT TIME ZONE 'America/New_York') AS lt "
+                f"FROM {table} WHERE symbol = %(symbol)s AND time >= %(start)s AND time <= %(end)s")
+        where = ""
     if minutes == 1:
-        return (f"WITH m AS ({base}) SELECT time, open, high, low, close, volume FROM m {where} ORDER BY time")
+        return f"SELECT time, open, high, low, close, volume FROM ({base}) m {where} ORDER BY time"
     if minutes is None:
         bucket = "lt::date" if exchange == "us_equity" else "(lt + INTERVAL '6 hours')::date"
     elif exchange == "us_equity":
@@ -60,8 +89,32 @@ def bars_sql(exchange, timeframe):
                   f"AT TIME ZONE 'America/New_York')")
     else:
         bucket = f"time_bucket(INTERVAL '{minutes} minutes', time)"
-    return (f"WITH m AS ({base}) SELECT {bucket} AS bucket, first(open, time), max(high), min(low), "
-            f"last(close, time), sum(volume) FROM m {where} GROUP BY 1 ORDER BY 1")
+    return (f"SELECT {bucket} AS bucket, first(open, time), max(high), min(low), "
+            f"last(close, time), sum(volume) FROM ({base}) m {where} GROUP BY 1 ORDER BY 1")
+
+
+def split_adjust(rows, splits, end):
+    """Back-adjust (bucket, o, h, l, c, v) rows for splits [(ex_date, ratio)] up to ``end``'s date,
+    so a chart has no split cliffs (dividends are not folded in: chart prices stay traded prices)."""
+    anchor = end.date() if isinstance(end, datetime) else end
+    splits = [(ex, float(r)) for ex, r in splits if r and float(r) > 0 and ex <= anchor]
+    if not splits:
+        return rows
+    out = []
+    for row in rows:
+        b = row[0]
+        d = b.astimezone(timezone.utc).date() if isinstance(b, datetime) and b.tzinfo else \
+            (b.date() if isinstance(b, datetime) else b)
+        k = 1.0
+        for ex, r in splits:
+            if d < ex:
+                k *= r
+        if k == 1.0 or row[1] is None:
+            out.append(row)
+        else:
+            out.append((b, float(row[1]) / k, float(row[2]) / k, float(row[3]) / k, float(row[4]) / k,
+                        float(row[5] or 0) * k))
+    return out
 
 
 def _iso(value):
@@ -90,6 +143,7 @@ def fetch_ohlcv(exchange, symbol, timeframe, limit=100, start_date=None, end_dat
     try:
         cur = conn.cursor()
         cur.execute("SET LOCAL statement_timeout = '30s'")
+        cur.execute("SET LOCAL jit = off")   # JIT compile time dwarfs these queries over many chunks
         found = catalog_range(cur, exchange, sym)
         if found is None:
             raise LookupError(f"no {exchange} data for {sym}")
@@ -101,6 +155,10 @@ def fetch_ohlcv(exchange, symbol, timeframe, limit=100, start_date=None, end_dat
             start = start_date
         cur.execute(bars_sql(exchange, timeframe), {"symbol": sym, "start": start, "end": end})
         rows = cur.fetchall()
+        if exchange == "us_equity" and rows:
+            cur.execute("SELECT ex_date, ratio FROM us_corporate_actions WHERE symbol = %s AND action = 'split' "
+                        "AND ex_date > %s", (sym, start.date() if isinstance(start, datetime) else start))
+            rows = split_adjust(rows, cur.fetchall(), end)
         conn.rollback()
     finally:
         conn.close()
