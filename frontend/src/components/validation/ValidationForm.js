@@ -151,8 +151,8 @@ const ValidationForm = ({ onSubmitted }) => {
             <p style={{ color: colors.muted, fontSize: 12 }}>
               US options: the strategy runs on the ETF's regular-hours bars and each of its positions is held as one defined-risk structure
               (short positions take the mirror image). Contracts are chosen from the previous session's liquid prints by days to expiry and
-              distance from the money; each leg fills at its first print within 15 minutes plus a modelled half-spread (2% of premium, at least
-              one tick), $0.68 per contract per side. Closed by 15:45 ET on expiry day and rolled while the signal holds; early assignment of
+              distance from the money; each leg fills at its first print within 15 minutes plus a modelled half-spread (1% of premium, at least
+              one cent), $0.68 per contract per side; the costs gate also needs a profit at double the costs. Closed by 15:45 ET on expiry day and rolled while the signal holds; early assignment of
               short legs is modelled; cash earns T-bills. Size: max loss per trade = risk % of equity. Each plan choice counts as a trial.
             </p>
             <div className="row">
