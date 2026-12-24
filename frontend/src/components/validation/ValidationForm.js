@@ -3,7 +3,7 @@ import { buttonStyle, call, colors, ErrorBox, inputStyle, Panel, show, Table } f
 import SymbolSearch from '../SymbolSearch';
 
 // Timeframes each venue supports (engine EXCHANGE_TIMEFRAMES); null = whatever the strategy lists.
-const VENUE_TIMEFRAMES = { binance: null, zerodha: ['1d'], us_equity: ['1h', '4h', '1d'], us_futures: ['1d'] };
+const VENUE_TIMEFRAMES = { binance: null, zerodha: ['1d'], us_equity: ['1h', '4h', '1d'], us_futures: ['1h', '4h', '1d'] };
 const VENUES = [['binance', 'BINANCE'], ['zerodha', 'ZERODHA (NSE)'], ['us_equity', 'US EQUITIES'], ['us_futures', 'US FUTURES']];
 const DEFAULT_SYMBOL = { us_equity: 'SPY', us_futures: 'MES' };
 // Engine contract specs (data/us_futures.py). Micros are the default: same prices as the minis, 1/10 the size.
@@ -121,7 +121,7 @@ const ValidationForm = ({ onSubmitted }) => {
         )}
         {form.exchange === 'us_futures' && (
           <p style={{ color: colors.muted, fontSize: 12 }}>
-            US futures: daily bars by CME trade date (the session opens 18:00 ET the evening before), roll-adjusted through SPY/QQQ (GET /data/futures-rolls),
+            US futures: 1h, 4h or daily bars; days are CME trade dates (the session opens 18:00 ET the evening before), roll-adjusted through SPY/QQQ (GET /data/futures-rolls),
             whole contracts at 1x notional, per-contract commission and 1-2 ticks of slippage, one extra round trip per roll carried,
             T-bill interest on the account, liquidation below maintenance margin. Benchmark: the adjusted future held long plus T-bills.
           </p>

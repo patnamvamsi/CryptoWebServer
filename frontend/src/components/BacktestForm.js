@@ -3,7 +3,7 @@ import { apiFetch } from '../api';
 import SymbolSearch, { venueLabel } from './SymbolSearch';
 import { FUTURES_CONTRACTS } from './validation/ValidationForm';
 
-// The engine backtests these venues (us_futures: signal strategies on daily bars, micros by default).
+// The engine backtests these venues (us_futures: signal strategies on 1h/4h/1d bars, micros by default).
 const BACKTEST_VENUES = ['binance', 'zerodha', 'us_equity', 'us_futures'];
 const FUTURES_CAPITAL = 100000;
 // The legacy rsi/macd/bollinger engine has no futures account: signal strategies that list the venue.
@@ -46,7 +46,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
       minDate: '2016-06-01',
       defaultStart: '2016-06-01T00:00',
       defaultEnd: '2026-10-16T23:59',
-      note: 'ES/NQ 2016-06 onwards, daily bars by CME trade date, roll-adjusted. Whole contracts at 1x notional (one MES is ~$30k), per-contract commission and tick slippage, roll costs, T-bill interest. Signal strategies only'
+      note: 'ES/NQ 2016-06 onwards, 1h/4h/1d bars (days are CME trade dates), roll-adjusted. Whole contracts at 1x notional (one MES is ~$30k), per-contract commission and tick slippage, roll costs, T-bill interest. Signal strategies only'
     }
   };
 
@@ -86,7 +86,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
           ...prev,
           strategy: nextStrategy,
           symbol: filtered.find(s => s.symbol === prev.symbol) ? prev.symbol : 'MES',
-          timeframe: '1d',
+          timeframe: ['1h', '4h', '1d'].includes(prev.timeframe) ? prev.timeframe : '1d',
           initial_capital: Math.max(Number(prev.initial_capital) || 0, FUTURES_CAPITAL),
         }));
       } else if (formData.exchange === 'us_equity') {
@@ -373,7 +373,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
               <select className="form-select" style={inputStyle} name="timeframe" value={formData.timeframe} onChange={handleInputChange} required>
                 {[['1m', '1 Min'], ['5m', '5 Min'], ['15m', '15 Min'], ['30m', '30 Min'], ['1h', '1 Hour'], ['4h', '4 Hours'], ['1d', '1 Day']]
                   .filter(([value]) => {
-                    if (formData.exchange === 'us_futures' && value !== '1d') return false;
+                    if (formData.exchange === 'us_futures' && !['1h', '4h', '1d'].includes(value)) return false;
                     const option = strategyOptions.find(s => s.id === formData.strategy);
                     return !option || !option.timeframes || option.timeframes.includes(value);
                   })
