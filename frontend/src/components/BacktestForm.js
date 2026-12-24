@@ -1,13 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch } from '../api';
 import SymbolSearch, { venueLabel } from './SymbolSearch';
-import { FUTURES_CONTRACTS } from './validation/ValidationForm';
+import { FUTURES_CONTRACTS, OPTIONS_DEFAULTS, OPTIONS_STRUCTURES, OPTIONS_UNDERLYINGS } from './validation/ValidationForm';
 
-// The engine backtests these venues (us_futures: signal strategies on 1h/4h/1d bars, micros by default).
-const BACKTEST_VENUES = ['binance', 'zerodha', 'us_equity', 'us_futures'];
+// The engine backtests these venues (us_futures: signal strategies on 1h/4h/1d bars, micros by default;
+// us_options: signal strategies on SPY/QQQ/IWM bars, positions held as options structures).
+const BACKTEST_VENUES = ['binance', 'zerodha', 'us_equity', 'us_futures', 'us_options'];
 const FUTURES_CAPITAL = 100000;
-// The legacy rsi/macd/bollinger engine has no futures account: signal strategies that list the venue.
-const fitsFutures = s => s.engine === 'signal' && (!s.venue_fit || s.venue_fit.includes('us_futures'));
+const FIXED_SYMBOLS = {
+  us_futures: FUTURES_CONTRACTS.map(([symbol]) => ({ exchange: 'us_futures', symbol })),
+  us_options: OPTIONS_UNDERLYINGS.map(([symbol]) => ({ exchange: 'us_options', symbol })),
+};
+// The legacy rsi/macd/bollinger engine has no futures or options account: signal strategies that list the venue.
+const fitsVenue = (s, venue) => s.engine === 'signal' && (!s.venue_fit || s.venue_fit.includes(venue));
 
 const BacktestForm = ({ onSubmitSuccess }) => {
   const [formData, setFormData] = useState({
@@ -47,6 +52,12 @@ const BacktestForm = ({ onSubmitSuccess }) => {
       defaultStart: '2016-06-01T00:00',
       defaultEnd: '2026-10-16T23:59',
       note: 'ES/NQ 2016-06 onwards, 1h/4h/1d bars (days are CME trade dates), roll-adjusted. Whole contracts at 1x notional (one MES is ~$30k), per-contract commission and tick slippage, roll costs, T-bill interest. Signal strategies only'
+    },
+    us_options: {
+      minDate: '2014-07-01',
+      defaultStart: '2016-01-04T00:00',
+      defaultEnd: '2025-12-31T23:59',
+      note: 'SPY/QQQ/IWM option prints from 2014-06. The strategy runs on the ETF; each position is held as a defined-risk structure filled at real prints plus a modelled half-spread, $0.68 per contract per side, closed by 15:45 ET on expiry day and rolled, early assignment modelled, T-bill interest. Signal strategies only'
     }
   };
 
@@ -57,6 +68,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
   };
 
   const [parameters, setParameters] = useState(strategyDefaults.rsi);
+  const [plan, setPlan] = useState(OPTIONS_DEFAULTS);
   const [strategyOptions, setStrategyOptions] = useState([
     { id: 'rsi', name: 'RSI Strategy' },
     { id: 'macd', name: 'MACD Strategy' },
@@ -74,18 +86,17 @@ const BacktestForm = ({ onSubmitSuccess }) => {
 
   useEffect(() => {
     if (allSymbols.length > 0) {
-      const filtered = formData.exchange === 'us_futures'
-        ? FUTURES_CONTRACTS.map(([symbol]) => ({ exchange: 'us_futures', symbol }))
-        : allSymbols.filter(s => s.exchange.toLowerCase() === formData.exchange.toLowerCase());
+      const fixed = FIXED_SYMBOLS[formData.exchange];
+      const filtered = fixed || allSymbols.filter(s => s.exchange.toLowerCase() === formData.exchange.toLowerCase());
       setSymbols(filtered);
-      if (formData.exchange === 'us_futures') {
-        const fits = strategyOptions.filter(fitsFutures);
+      if (fixed) {
+        const fits = strategyOptions.filter(s => fitsVenue(s, formData.exchange));
         const nextStrategy = fits.find(s => s.id === formData.strategy) || !fits.length ? formData.strategy : fits[0].id;
         if (nextStrategy !== formData.strategy) setParameters(fits[0].parameters || {});
         setFormData(prev => ({
           ...prev,
           strategy: nextStrategy,
-          symbol: filtered.find(s => s.symbol === prev.symbol) ? prev.symbol : 'MES',
+          symbol: filtered.find(s => s.symbol === prev.symbol) ? prev.symbol : filtered[0].symbol,
           timeframe: ['1h', '4h', '1d'].includes(prev.timeframe) ? prev.timeframe : '1d',
           initial_capital: Math.max(Number(prev.initial_capital) || 0, FUTURES_CAPITAL),
         }));
@@ -111,7 +122,10 @@ const BacktestForm = ({ onSubmitSuccess }) => {
       const data = await response.json();
       if (data.success) {
         setAllSymbols(data.data);
-        const exchanges = [...new Set(data.data.map(s => s.exchange))].filter(ex => BACKTEST_VENUES.includes(ex));
+        const listed = [...new Set(data.data.map(s => s.exchange))];
+        // options underlyings are fixed (not in the symbol catalog); offered with the US equity data
+        if (listed.includes('us_equity')) listed.push('us_options');
+        const exchanges = listed.filter(ex => BACKTEST_VENUES.includes(ex));
         setAvailableExchanges(exchanges);
         const defaultExchange = exchanges.includes('binance') ? 'binance' : exchanges[0];
         const filtered = data.data.filter(s => s.exchange.toLowerCase() === defaultExchange.toLowerCase());
@@ -181,7 +195,10 @@ const BacktestForm = ({ onSubmitSuccess }) => {
       if (new Date(formData.start_date) >= new Date(formData.end_date)) {
         throw new Error('End date must be after start date');
       }
-      const request = { ...formData, commission: formData.commission / 100, parameters };
+      const optionParams = formData.exchange === 'us_options'
+        ? Object.fromEntries(Object.entries(plan).map(([k, v]) => [`opt_${k}`, k === 'structure' ? v : Number(v)]))
+        : {};
+      const request = { ...formData, commission: formData.commission / 100, parameters: { ...parameters, ...optionParams } };
       const response = await apiFetch('/api/backtest/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -300,7 +317,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
             <div className="col-md-4">
               <label className="form-label">Strategy</label>
               <select className="form-select" style={inputStyle} name="strategy" value={formData.strategy} onChange={handleInputChange} required>
-                {strategyOptions.filter(s => formData.exchange !== 'us_futures' || fitsFutures(s)).map(s => (
+                {strategyOptions.filter(s => !FIXED_SYMBOLS[formData.exchange] || fitsVenue(s, formData.exchange)).map(s => (
                   <option key={s.id} value={s.id}>{s.name || s.id}</option>
                 ))}
               </select>
@@ -373,7 +390,7 @@ const BacktestForm = ({ onSubmitSuccess }) => {
               <select className="form-select" style={inputStyle} name="timeframe" value={formData.timeframe} onChange={handleInputChange} required>
                 {[['1m', '1 Min'], ['5m', '5 Min'], ['15m', '15 Min'], ['30m', '30 Min'], ['1h', '1 Hour'], ['4h', '4 Hours'], ['1d', '1 Day']]
                   .filter(([value]) => {
-                    if (formData.exchange === 'us_futures' && !['1h', '4h', '1d'].includes(value)) return false;
+                    if (FIXED_SYMBOLS[formData.exchange] && !['1h', '4h', '1d'].includes(value)) return false;
                     const option = strategyOptions.find(s => s.id === formData.strategy);
                     return !option || !option.timeframes || option.timeframes.includes(value);
                   })
@@ -381,6 +398,26 @@ const BacktestForm = ({ onSubmitSuccess }) => {
               </select>
             </div>
           </div>
+
+          {formData.exchange === 'us_options' && (
+            <div className="row mb-3">
+              <div className="col-md-4">
+                <label className="form-label">Options structure</label>
+                <select className="form-select" style={inputStyle} value={plan.structure} onChange={e => setPlan({ ...plan, structure: e.target.value })}>
+                  {OPTIONS_STRUCTURES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </div>
+              {[['Min DTE', 'dte_min', 2, 120, 1], ['Max DTE', 'dte_max', 2, 120, 1], ['OTM %', 'otm_pct', 0, 20, 0.5],
+                ['Width %', 'width_pct', 0.25, 20, 0.25], ['Risk %', 'risk_pct', 0.5, 50, 0.5]].map(([label, name, min, max, step]) => (
+                <div className="col-md-2" key={name} style={name === 'risk_pct' ? { marginTop: 8 } : {}}>
+                  <label className="form-label">{label}</label>
+                  <input type="number" className="form-control" style={inputStyle} required min={min} max={max} step={step}
+                         disabled={name === 'width_pct' && plan.structure === 'long_call'}
+                         value={plan[name]} onChange={e => setPlan({ ...plan, [name]: e.target.value })} />
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Capital & Commission */}
           <div className="row mb-3">

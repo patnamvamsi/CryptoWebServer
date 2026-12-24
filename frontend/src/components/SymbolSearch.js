@@ -9,6 +9,7 @@ export const VENUE_LABELS = {
   zerodha: 'ZERODHA (NSE)',
   us_equity: 'US EQUITIES',
   us_futures: 'US FUTURES',
+  us_options: 'US OPTIONS',
 };
 export const venueLabel = (exchange) => VENUE_LABELS[(exchange || '').toLowerCase()] || (exchange || '').toUpperCase();
 
